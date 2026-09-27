@@ -208,6 +208,7 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
   }
 
   void _submit() {
+    if (_isSubmitting) return;
     if (_formKey.currentState!.validate()) {
       setState(() => _isSubmitting = true);
       final dateTime = DateTime(

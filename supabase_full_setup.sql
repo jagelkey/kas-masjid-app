@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   proof_url text[], -- Array of URLs
   source text not null default 'manual',
   source_ref text,
+  deleted_at timestamptz,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS public.activities (
   type text not null,
   activity_date timestamptz not null,
   pic_name text,
+  deleted_at timestamptz,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
@@ -75,8 +77,10 @@ CREATE TABLE IF NOT EXISTS public.qurban_packages (
   name text not null,
   monthly_amount numeric not null,
   is_active boolean not null default true,
+  deleted_at timestamptz,
   created_at timestamptz default now(),
-  updated_at timestamptz default now()
+  updated_at timestamptz default now(),
+  CONSTRAINT qurban_packages_monthly_amount_positive CHECK (monthly_amount > 0)
 );
 
 -- QURBAN PARTICIPANTS
@@ -89,8 +93,11 @@ CREATE TABLE IF NOT EXISTS public.qurban_participants (
   start_month timestamptz not null,
   monthly_amount numeric not null,
   total_months integer not null default 10,
+  deleted_at timestamptz,
   created_at timestamptz default now(),
-  updated_at timestamptz default now()
+  updated_at timestamptz default now(),
+  CONSTRAINT qurban_participants_monthly_amount_positive CHECK (monthly_amount > 0),
+  CONSTRAINT qurban_participants_total_months_positive CHECK (total_months > 0)
 );
 
 -- QURBAN PAYMENTS
@@ -101,8 +108,10 @@ CREATE TABLE IF NOT EXISTS public.qurban_payments (
   amount numeric not null,
   payment_date timestamptz not null,
   note text,
+  deleted_at timestamptz,
   created_at timestamptz default now(),
-  updated_at timestamptz default now()
+  updated_at timestamptz default now(),
+  CONSTRAINT qurban_payments_amount_positive CHECK (amount > 0)
 );
 
 ALTER TABLE public.transactions
@@ -276,12 +285,23 @@ WITH CHECK (
   AND role = (SELECT p.role FROM public.profiles p WHERE p.id = auth.uid())
 );
 
--- Admins and Ketua can update any profile (User Management)
+-- Admins can update any profile (User Management)
 DROP POLICY IF EXISTS "Admins and Ketua can update any profile" ON public.profiles;
-CREATE POLICY "Admins and Ketua can update any profile" ON public.profiles FOR UPDATE USING (
-  EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('admin', 'ketua'))
+DROP POLICY IF EXISTS "Admins can update any profile" ON public.profiles;
+CREATE POLICY "Admins can update any profile" ON public.profiles FOR UPDATE USING (
+  EXISTS (SELECT 1 FROM public.profiles caller WHERE caller.id = auth.uid() AND caller.role = 'admin')
 ) WITH CHECK (
-  EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('admin', 'ketua'))
+  EXISTS (SELECT 1 FROM public.profiles caller WHERE caller.id = auth.uid() AND caller.role = 'admin')
+);
+
+-- Ketua can update non-admin profiles only, and cannot promote anyone to admin
+DROP POLICY IF EXISTS "Ketua can update non-admin profiles" ON public.profiles;
+CREATE POLICY "Ketua can update non-admin profiles" ON public.profiles FOR UPDATE USING (
+  EXISTS (SELECT 1 FROM public.profiles caller WHERE caller.id = auth.uid() AND caller.role = 'ketua')
+  AND role <> 'admin'
+) WITH CHECK (
+  EXISTS (SELECT 1 FROM public.profiles caller WHERE caller.id = auth.uid() AND caller.role = 'ketua')
+  AND role <> 'admin'
 );
 
 -- TRANSACTIONS

@@ -1,6 +1,8 @@
 import 'package:drift/drift.dart';
+import 'package:get_it/get_it.dart';
 import 'package:injectable/injectable.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
+import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as domain_status;
 import 'package:masjid_app/domain/entities/user.dart' as domain;
 import 'package:masjid_app/domain/repositories/user_repository.dart';
@@ -110,27 +112,25 @@ class UserRepositoryImpl implements UserRepository {
     )..where((t) => t.id.equals(id))).getSingleOrNull();
     if (user == null) return;
 
-    // Validate relations before deleting
-    final relatedLogs = await (_db.select(
-      _db.auditLogs,
-    )..where((t) => t.userId.equals(user.remoteId ?? user.email))).get();
-
-    // picName is a free-text copy of the user's name, not a real foreign
-    // key, so this match is inherently best-effort. Guard against the
-    // specific bug where a null fullName silently matched against an
-    // empty-string picName -- which never matches a NULL picName column in
-    // SQL, so the check always passed vacuously for any user with no
-    // stored full name, without anyone intending that as a valid outcome.
+    // Validate relations before deleting.
+    // Audit logs are an append-only historical trail and must not block account deletion.
+    // Active activities where this user is the PIC do block deletion to preserve operational integrity.
     final trimmedFullName = user.fullName?.trim();
     final relatedActivities = (trimmedFullName == null || trimmedFullName.isEmpty)
         ? const <ActivityEntity>[]
-        : await (_db.select(
-            _db.activities,
-          )..where((t) => t.picName.equals(trimmedFullName))).get();
+        : await (_db.select(_db.activities)
+              ..where(
+                (t) =>
+                    t.picName.equals(trimmedFullName) &
+                    t.syncStatus.isNotValue(
+                      domain_status.SyncStatus.pendingDelete.index,
+                    ),
+              ))
+            .get();
 
-    if (relatedLogs.isNotEmpty || relatedActivities.isNotEmpty) {
+    if (relatedActivities.isNotEmpty) {
       throw Exception(
-        'Tidak dapat menghapus user karena masih memiliki riwayat aktivitas atau transaksi.',
+        'Tidak dapat menghapus user karena masih ditugaskan sebagai PIC pada kegiatan aktif.',
       );
     }
 
@@ -156,6 +156,13 @@ class UserRepositoryImpl implements UserRepository {
         description: 'Deleted User: ${user.fullName}',
       );
     });
+
+    if (user.remoteId == null && GetIt.I.isRegistered<AuthLocalDatasource>()) {
+      await GetIt.I<AuthLocalDatasource>().deleteUserCredentials(
+        email: user.email,
+        username: user.username,
+      );
+    }
   }
 
   @override

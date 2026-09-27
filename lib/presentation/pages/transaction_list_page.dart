@@ -361,7 +361,7 @@ class TransactionListPage extends StatelessWidget {
   void _showProofDialog(BuildContext context, Transaction transaction) {
     showDialog(
       context: context,
-      builder: (ctx) => _ProofGalleryDialog(transaction: transaction),
+      builder: (ctx) => ProofGalleryDialog(transaction: transaction),
     );
   }
 
@@ -527,15 +527,15 @@ class _FilterDialogState extends State<_FilterDialog> {
   }
 }
 
-class _ProofGalleryDialog extends StatefulWidget {
+class ProofGalleryDialog extends StatefulWidget {
   final Transaction transaction;
-  const _ProofGalleryDialog({required this.transaction});
+  const ProofGalleryDialog({super.key, required this.transaction});
 
   @override
-  State<_ProofGalleryDialog> createState() => _ProofGalleryDialogState();
+  State<ProofGalleryDialog> createState() => _ProofGalleryDialogState();
 }
 
-class _ProofGalleryDialogState extends State<_ProofGalleryDialog> {
+class _ProofGalleryDialogState extends State<ProofGalleryDialog> {
   int _currentIndex = 0;
 
   @override

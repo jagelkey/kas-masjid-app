@@ -21,8 +21,9 @@ class PdfService {
     String? title,
   }) async {
     final doc = pw.Document();
-    final font = await PdfGoogleFonts.interRegular();
-    final boldFont = await PdfGoogleFonts.interBold();
+    final fonts = await _loadFonts();
+    final font = fonts.base;
+    final boldFont = fonts.bold;
 
     // Single, timeout-guarded logo loader (was duplicated inline here).
     final logoImage = await _loadLogo(profile);
@@ -56,8 +57,9 @@ class PdfService {
     String period = 'Progress Iuran Qurban',
   }) async {
     final doc = pw.Document();
-    final font = await PdfGoogleFonts.interRegular();
-    final boldFont = await PdfGoogleFonts.interBold();
+    final fonts = await _loadFonts();
+    final font = fonts.base;
+    final boldFont = fonts.bold;
     final logoImage = await _loadLogo(profile);
 
     doc.addPage(
@@ -88,7 +90,7 @@ class PdfService {
     String period,
     MosqueProfile? profile,
     String? title,
-    pw.MemoryImage? logo,
+    pw.ImageProvider? logo,
   ) {
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -178,30 +180,51 @@ class PdfService {
     );
   }
 
-  Future<pw.MemoryImage?> _loadLogo(MosqueProfile? profile) async {
+  Future<({pw.Font base, pw.Font bold})> _loadFonts() async {
     try {
-      if (profile?.logoUrl != null) {
-        // Bounded network wait: without a timeout a stalled logo download
-        // blocks the whole print sheet indefinitely on poor connectivity
-        // (this is an offline-first app). Fall back to no logo on timeout.
-        final client = HttpClient()
-          ..connectionTimeout = const Duration(seconds: 5);
-        final request = await client
-            .getUrl(Uri.parse(profile!.logoUrl!))
-            .timeout(const Duration(seconds: 5));
-        final response = await request.close().timeout(
-          const Duration(seconds: 8),
-        );
-        final bytes = await response
-            .expand((element) => element)
-            .toList()
-            .timeout(const Duration(seconds: 8));
-        return pw.MemoryImage(Uint8List.fromList(bytes));
-      } else if (profile?.logoPath != null) {
+      final font = await PdfGoogleFonts.interRegular();
+      final boldFont = await PdfGoogleFonts.interBold();
+      return (base: font, bold: boldFont);
+    } catch (e) {
+      debugPrint(
+        'Error loading Google Fonts for PDF, falling back to built-in fonts: $e',
+      );
+      return (base: pw.Font.helvetica(), bold: pw.Font.helveticaBold());
+    }
+  }
+
+  Future<pw.ImageProvider?> _loadLogo(MosqueProfile? profile) async {
+    try {
+      // 1. Offline-first: prioritize local file path if present and exists on disk
+      if (!kIsWeb && profile?.logoPath != null) {
         final file = File(profile!.logoPath!);
         if (await file.exists()) {
           final bytes = await file.readAsBytes();
           return pw.MemoryImage(bytes);
+        }
+      }
+
+      // 2. Fall back to remote logoUrl
+      if (profile?.logoUrl != null) {
+        if (kIsWeb) {
+          return await networkImage(profile!.logoUrl!);
+        } else {
+          // Bounded network wait: without a timeout a stalled logo download
+          // blocks the whole print sheet indefinitely on poor connectivity
+          // (this is an offline-first app). Fall back to no logo on timeout.
+          final client = HttpClient()
+            ..connectionTimeout = const Duration(seconds: 5);
+          final request = await client
+              .getUrl(Uri.parse(profile!.logoUrl!))
+              .timeout(const Duration(seconds: 5));
+          final response = await request.close().timeout(
+            const Duration(seconds: 8),
+          );
+          final bytes = await response
+              .expand((element) => element)
+              .toList()
+              .timeout(const Duration(seconds: 8));
+          return pw.MemoryImage(Uint8List.fromList(bytes));
         }
       }
     } catch (e) {

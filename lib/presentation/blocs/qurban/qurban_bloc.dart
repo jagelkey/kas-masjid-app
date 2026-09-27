@@ -237,15 +237,15 @@ class QurbanBloc extends Bloc<QurbanEvent, QurbanState> {
     on<LoadQurban>(_onLoadQurban, transformer: restartable());
     on<QurbanProgressUpdated>(_onProgressUpdated);
     on<ApplyQurbanFilter>(_onApplyFilter);
-    on<AddQurbanPackage>(_onAddPackage);
-    on<UpdateQurbanPackage>(_onUpdatePackage);
-    on<DeleteQurbanPackage>(_onDeletePackage);
-    on<AddQurbanParticipant>(_onAddParticipant);
-    on<UpdateQurbanParticipant>(_onUpdateParticipant);
-    on<DeleteQurbanParticipant>(_onDeleteParticipant);
-    on<AddQurbanPayment>(_onAddPayment);
-    on<UpdateQurbanPayment>(_onUpdatePayment);
-    on<DeleteQurbanPayment>(_onDeletePayment);
+    on<AddQurbanPackage>(_onAddPackage, transformer: droppable());
+    on<UpdateQurbanPackage>(_onUpdatePackage, transformer: droppable());
+    on<DeleteQurbanPackage>(_onDeletePackage, transformer: droppable());
+    on<AddQurbanParticipant>(_onAddParticipant, transformer: droppable());
+    on<UpdateQurbanParticipant>(_onUpdateParticipant, transformer: droppable());
+    on<DeleteQurbanParticipant>(_onDeleteParticipant, transformer: droppable());
+    on<AddQurbanPayment>(_onAddPayment, transformer: droppable());
+    on<UpdateQurbanPayment>(_onUpdatePayment, transformer: droppable());
+    on<DeleteQurbanPayment>(_onDeletePayment, transformer: droppable());
   }
 
   Future<void> _onLoadQurban(

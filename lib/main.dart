@@ -86,6 +86,7 @@ Future<void> _bootstrapApp() async {
 
   try {
     await initializeDateFormatting('id_ID', null);
+    await initializeDateFormatting('id', null);
   } catch (e) {
     debugPrint('Date formatting init failed: $e');
   }

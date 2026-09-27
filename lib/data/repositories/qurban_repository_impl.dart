@@ -357,7 +357,15 @@ class QurbanRepositoryImpl implements QurbanRepository {
         payment.paymentDate.month,
         payment.paymentDate.day,
       );
-      final endOfDay = startOfDay.add(const Duration(days: 1));
+      final endOfDay = DateTime(
+        payment.paymentDate.year,
+        payment.paymentDate.month,
+        payment.paymentDate.day,
+        23,
+        59,
+        59,
+        999,
+      );
       final existingPayments = await (_db.select(_db.qurbanPayments)
             ..where((t) => t.participantId.equals(payment.participantId))
             ..where((t) => t.amount.equals(payment.amount))

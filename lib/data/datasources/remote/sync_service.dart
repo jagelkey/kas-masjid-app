@@ -1814,6 +1814,7 @@ class SyncService {
           }
 
           await _updateUserSynced(user.id, result.userId!, result.updatedAt);
+          await authLocalDatasource.updateUserId(user.email, result.userId!);
           await authLocalDatasource.deletePendingUserPassword(tempUserId);
         } catch (e) {
           final msg = 'Gagal create user ${user.fullName}: $e';
@@ -1915,6 +1916,10 @@ class SyncService {
           await (_db.delete(
             _db.users,
           )..where((r) => r.id.equals(user.id))).go();
+          await authLocalDatasource?.deleteUserCredentials(
+            email: user.email,
+            username: user.username,
+          );
           continue;
         }
 
@@ -1933,6 +1938,10 @@ class SyncService {
           await (_db.delete(
             _db.users,
           )..where((r) => r.id.equals(user.id))).go();
+          await authLocalDatasource?.deleteUserCredentials(
+            email: user.email,
+            username: user.username,
+          );
         } catch (e) {
           final msg = 'Gagal delete user ${user.fullName}: $e';
           debugPrint(msg);

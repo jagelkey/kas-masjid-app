@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -225,7 +226,9 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildLogo(MosqueProfile profile) {
-    if (profile.logoPath != null && File(profile.logoPath!).existsSync()) {
+    if (!kIsWeb &&
+        profile.logoPath != null &&
+        File(profile.logoPath!).existsSync()) {
       return CircleAvatar(
         radius: 24,
         backgroundImage: FileImage(File(profile.logoPath!)),

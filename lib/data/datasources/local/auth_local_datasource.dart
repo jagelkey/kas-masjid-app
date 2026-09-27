@@ -266,6 +266,35 @@ class AuthLocalDatasource {
     await _storage.delete(key: _getUserKey(userId, _keyPendingPassword));
   }
 
+  Future<void> updateUserId(String email, String newUserId) async {
+    final normalizedEmail = email.toLowerCase();
+    await _storage.write(
+      key: _getUserKey(normalizedEmail, _keyUserId),
+      value: newUserId,
+    );
+  }
+
+  Future<void> deleteUserCredentials({
+    required String email,
+    String? username,
+  }) async {
+    final normalizedEmail = email.toLowerCase();
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyPasswordHash));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyPasswordSalt));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyRole));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyUserId));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyUserMetadata));
+    if (username != null && username.isNotEmpty) {
+      await _storage.delete(
+        key: _getUserKey(username.toLowerCase(), _keyUsernameToEmail),
+      );
+    }
+    final lastEmail = await _storage.read(key: _keyEmail);
+    if (lastEmail?.toLowerCase() == normalizedEmail) {
+      await _storage.delete(key: _keyEmail);
+    }
+  }
+
   Future<LocalUser?> verifyCredentials(
     String identifier,
     String password,

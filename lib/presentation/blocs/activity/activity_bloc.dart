@@ -88,9 +88,9 @@ class ActivityBloc extends Bloc<ActivityEvent, ActivityState> {
 
   ActivityBloc(this._repository) : super(ActivityInitial()) {
     on<LoadActivities>(_onLoadActivities, transformer: restartable());
-    on<AddActivityEvent>(_onAddActivity);
-    on<UpdateActivityEvent>(_onUpdateActivity);
-    on<DeleteActivityEvent>(_onDeleteActivity);
+    on<AddActivityEvent>(_onAddActivity, transformer: droppable());
+    on<UpdateActivityEvent>(_onUpdateActivity, transformer: droppable());
+    on<DeleteActivityEvent>(_onDeleteActivity, transformer: droppable());
   }
 
   Future<void> _onLoadActivities(

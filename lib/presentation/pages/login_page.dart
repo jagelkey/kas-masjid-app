@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:get_it/get_it.dart';
 import 'package:go_router/go_router.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
@@ -302,8 +301,7 @@ class _LoginPageState extends State<LoginPage> {
           children: [
             IconButton(
               onPressed: _launchWhatsApp,
-              icon: const FaIcon(FontAwesomeIcons.whatsapp, size: 26),
-              color: AppColors.primary,
+              icon: const _WhatsAppIcon(size: 24, color: AppColors.primary),
               tooltip: 'WhatsApp',
             ),
             const SizedBox(width: 12),
@@ -311,8 +309,7 @@ class _LoginPageState extends State<LoginPage> {
               onPressed: () => _launchSocialMedia(
                 'https://www.tiktok.com/@stmasyithah_?_r=1&_t=ZS-93jticGXkpt',
               ),
-              icon: const FaIcon(FontAwesomeIcons.tiktok, size: 22),
-              color: AppColors.ink,
+              icon: const _TikTokIcon(size: 22, color: AppColors.ink),
               tooltip: 'TikTok',
             ),
             const SizedBox(width: 12),
@@ -320,8 +317,7 @@ class _LoginPageState extends State<LoginPage> {
               onPressed: () => _launchSocialMedia(
                 'https://www.instagram.com/rian_aselritz?igsh=MTh5ZG9taW5iNWc5cg==',
               ),
-              icon: const FaIcon(FontAwesomeIcons.instagram, size: 26),
-              color: const Color(0xFFE1306C),
+              icon: const _InstagramIcon(size: 24, color: Color(0xFFE1306C)),
               tooltip: 'Instagram',
             ),
           ],
@@ -330,3 +326,169 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 }
+
+class _InstagramIcon extends StatelessWidget {
+  final double size;
+  final Color color;
+  const _InstagramIcon({this.size = 24, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size(size, size),
+      painter: _InstagramPainter(color),
+    );
+  }
+}
+
+class _InstagramPainter extends CustomPainter {
+  final Color color;
+  _InstagramPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final strokePaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.09;
+
+    final fillPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    final rect = Rect.fromLTWH(
+      size.width * 0.08,
+      size.height * 0.08,
+      size.width * 0.84,
+      size.height * 0.84,
+    );
+    final rrect = RRect.fromRectAndRadius(rect, Radius.circular(size.width * 0.26));
+    canvas.drawRRect(rrect, strokePaint);
+
+    final center = Offset(size.width / 2, size.height / 2);
+    canvas.drawCircle(center, size.width * 0.22, strokePaint);
+
+    final dot = Offset(size.width * 0.72, size.height * 0.28);
+    canvas.drawCircle(dot, size.width * 0.05, fillPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _InstagramPainter oldDelegate) => oldDelegate.color != color;
+}
+
+class _WhatsAppIcon extends StatelessWidget {
+  final double size;
+  final Color color;
+  const _WhatsAppIcon({this.size = 24, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size(size, size),
+      painter: _WhatsAppPainter(color),
+    );
+  }
+}
+
+class _WhatsAppPainter extends CustomPainter {
+  final Color color;
+  _WhatsAppPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fillPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    final strokePaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.08
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final w = size.width;
+    final h = size.height;
+
+    final path = Path();
+    path.moveTo(w * 0.5, h * 0.08);
+    path.cubicTo(w * 0.82, h * 0.08, w * 0.94, h * 0.24, w * 0.94, h * 0.48);
+    path.cubicTo(w * 0.94, h * 0.72, w * 0.82, h * 0.88, w * 0.5, h * 0.88);
+    path.cubicTo(w * 0.42, h * 0.88, w * 0.35, h * 0.86, w * 0.28, h * 0.82);
+    path.lineTo(w * 0.12, h * 0.88);
+    path.lineTo(w * 0.18, h * 0.74);
+    path.cubicTo(w * 0.1, h * 0.67, w * 0.06, h * 0.58, w * 0.06, h * 0.48);
+    path.cubicTo(w * 0.06, h * 0.24, w * 0.18, h * 0.08, w * 0.5, h * 0.08);
+    path.close();
+
+    canvas.drawPath(path, strokePaint);
+
+    final phone = Path();
+    phone.moveTo(w * 0.36, h * 0.32);
+    phone.cubicTo(w * 0.34, h * 0.36, w * 0.34, h * 0.43, w * 0.43, h * 0.54);
+    phone.cubicTo(w * 0.52, h * 0.65, w * 0.59, h * 0.66, w * 0.62, h * 0.64);
+    phone.lineTo(w * 0.67, h * 0.58);
+    phone.lineTo(w * 0.59, h * 0.51);
+    phone.lineTo(w * 0.54, h * 0.55);
+    phone.cubicTo(w * 0.49, h * 0.52, w * 0.46, h * 0.48, w * 0.43, h * 0.43);
+    phone.lineTo(w * 0.48, h * 0.38);
+    phone.close();
+    canvas.drawPath(phone, fillPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _WhatsAppPainter oldDelegate) => oldDelegate.color != color;
+}
+
+class _TikTokIcon extends StatelessWidget {
+  final double size;
+  final Color color;
+  const _TikTokIcon({this.size = 24, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size(size, size),
+      painter: _TikTokPainter(color),
+    );
+  }
+}
+
+class _TikTokPainter extends CustomPainter {
+  final Color color;
+  _TikTokPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    final w = size.width;
+    final h = size.height;
+
+    final path = Path();
+    path.moveTo(w * 0.52, h * 0.15);
+    path.lineTo(w * 0.63, h * 0.15);
+    path.cubicTo(w * 0.64, h * 0.28, w * 0.73, h * 0.38, w * 0.85, h * 0.40);
+    path.lineTo(w * 0.85, h * 0.52);
+    path.cubicTo(w * 0.74, h * 0.52, w * 0.65, h * 0.46, w * 0.63, h * 0.40);
+    path.lineTo(w * 0.63, h * 0.67);
+    path.cubicTo(w * 0.63, h * 0.81, w * 0.50, h * 0.89, w * 0.38, h * 0.89);
+    path.cubicTo(w * 0.24, h * 0.89, w * 0.15, h * 0.78, w * 0.15, h * 0.64);
+    path.cubicTo(w * 0.15, h * 0.50, w * 0.26, h * 0.39, w * 0.40, h * 0.39);
+    path.cubicTo(w * 0.43, h * 0.39, w * 0.46, h * 0.40, w * 0.48, h * 0.41);
+    path.lineTo(w * 0.48, h * 0.54);
+    path.cubicTo(w * 0.46, h * 0.52, w * 0.43, h * 0.51, w * 0.40, h * 0.51);
+    path.cubicTo(w * 0.33, h * 0.51, w * 0.28, h * 0.57, w * 0.28, h * 0.64);
+    path.cubicTo(w * 0.28, h * 0.71, w * 0.33, h * 0.76, w * 0.40, h * 0.76);
+    path.cubicTo(w * 0.47, h * 0.76, w * 0.52, h * 0.71, w * 0.52, h * 0.64);
+    path.close();
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TikTokPainter oldDelegate) => oldDelegate.color != color;
+}
+

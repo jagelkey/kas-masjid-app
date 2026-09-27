@@ -266,6 +266,7 @@ class _QurbanParticipantFormPageState extends State<QurbanParticipantFormPage> {
   }
 
   void _submit() {
+    if (_submitted) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() => _submitted = true);
 
