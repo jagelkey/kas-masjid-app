@@ -20,6 +20,10 @@ class _AuditLogPageState extends State<AuditLogPage> {
   static const _displayCap = 300;
 
   final _searchController = TextEditingController();
+  // Created once: subscribing inside build() restarted the query (and flashed a
+  // spinner) on every keystroke.
+  late final Stream<List<AuditLog>> _logs = GetIt.I<AuditLogRepository>()
+      .watchLogs();
   String _query = '';
   String? _action; // null = all actions
 
@@ -95,7 +99,7 @@ class _AuditLogPageState extends State<AuditLogPage> {
               ),
               Expanded(
                 child: StreamBuilder<List<AuditLog>>(
-                  stream: GetIt.I<AuditLogRepository>().watchLogs(),
+                  stream: _logs,
                   builder: (context, snapshot) {
                     if (snapshot.connectionState == ConnectionState.waiting) {
                       return const Center(child: CircularProgressIndicator());

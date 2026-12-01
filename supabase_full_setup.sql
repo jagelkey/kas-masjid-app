@@ -120,6 +120,16 @@ ADD COLUMN IF NOT EXISTS source text not null default 'manual';
 ALTER TABLE public.transactions
 ADD COLUMN IF NOT EXISTS source_ref text;
 
+-- Columns added after the first release: CREATE TABLE IF NOT EXISTS above does
+-- not add them to a project that already has the tables.
+ALTER TABLE public.transactions        ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE public.activities          ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE public.qurban_packages     ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE public.qurban_participants ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE public.qurban_payments     ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE public.audit_logs          ADD COLUMN IF NOT EXISTS created_by uuid DEFAULT auth.uid();
+ALTER TABLE public.audit_logs          ADD COLUMN IF NOT EXISTS received_at timestamptz NOT NULL DEFAULT now();
+
 -- 3. Enable Row Level Security (RLS)
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
@@ -200,6 +210,9 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 CREATE OR REPLACE FUNCTION public.claim_first_admin()
 RETURNS void AS $$
 BEGIN
+  -- Serializes simultaneous registrations.
+  PERFORM pg_advisory_xact_lock(hashtext('public.claim_first_admin'));
+
   IF EXISTS (SELECT 1 FROM public.profiles WHERE role = 'admin') THEN
     RAISE EXCEPTION 'An admin already exists for this mosque';
   END IF;
@@ -212,6 +225,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
+REVOKE EXECUTE ON FUNCTION public.claim_first_admin() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.claim_first_admin() TO authenticated;
 
 -- Public, side-effect-free check so the registration screen can show a
@@ -319,6 +333,17 @@ CREATE POLICY "Admin and Bendahara can modify transactions" ON public.transactio
 ) WITH CHECK (
   auth.role() = 'authenticated' AND
   EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('admin', 'bendahara'))
+);
+
+-- Ketua records qurban payments, each of which creates a linked income row.
+DROP POLICY IF EXISTS "Ketua can manage qurban transactions" ON public.transactions;
+CREATE POLICY "Ketua can manage qurban transactions" ON public.transactions
+FOR ALL USING (
+  source = 'qurban' AND
+  EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role = 'ketua')
+) WITH CHECK (
+  source = 'qurban' AND
+  EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role = 'ketua')
 );
 
 -- ACTIVITIES
@@ -537,8 +562,14 @@ ON public.activities(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
 ON public.audit_logs(created_at DESC);
 
+-- Only live (not soft-deleted) packages need unique names.
+DROP INDEX IF EXISTS public.idx_qurban_packages_name_unique;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_qurban_packages_name_unique
-ON public.qurban_packages(lower(name));
+ON public.qurban_packages(lower(name))
+WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_received_at
+ON public.audit_logs(received_at, id);
 
 CREATE INDEX IF NOT EXISTS idx_qurban_packages_updated_at
 ON public.qurban_packages(updated_at DESC);
@@ -556,10 +587,8 @@ INSERT INTO public.qurban_packages (id, name, monthly_amount, is_active)
 VALUES
   ('00000000-0000-4000-8000-000000250000', 'Paket Qurban 250K', 250000, true),
   ('00000000-0000-4000-8000-000000275000', 'Paket Qurban 275K', 275000, true)
-ON CONFLICT (id) DO UPDATE SET
-  name = excluded.name,
-  monthly_amount = excluded.monthly_amount,
-  is_active = excluded.is_active;
+-- DO NOTHING: re-running this script must not revert the admin's edits.
+ON CONFLICT DO NOTHING;
 
 -- 8. Amount/duration sanity CHECK constraints -- previously only enforced
 -- in the Flutter UI, so any other writer (bulk import, a direct API call,

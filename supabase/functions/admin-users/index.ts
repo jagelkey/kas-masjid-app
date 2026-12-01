@@ -89,6 +89,25 @@ serve(async (req) => {
     return jsonResponse({ success: false, error: "Invalid role" }, 400);
   }
 
+  const roleOf = async (userId: string): Promise<string> => {
+    const { data, error } = await admin
+      .from("profiles")
+      .select("role")
+      .eq("id", userId)
+      .maybeSingle();
+    if (error) throw error;
+    return data?.role ?? "";
+  };
+
+  const adminCount = async (): Promise<number> => {
+    const { count, error } = await admin
+      .from("profiles")
+      .select("id", { count: "exact", head: true })
+      .eq("role", "admin");
+    if (error) throw error;
+    return count ?? 0;
+  };
+
   try {
     if (body.action === "create") {
       if (!body.email || !body.password || !body.full_name) {
@@ -131,7 +150,12 @@ serve(async (req) => {
         username: body.username,
         role,
       });
-      if (upsertError) throw upsertError;
+      if (upsertError) {
+        // Don't leave a half-created account behind: it would block retries
+        // with "email already registered".
+        await admin.auth.admin.deleteUser(userId);
+        throw upsertError;
+      }
 
       return jsonResponse({ success: true, user_id: userId });
     }
@@ -141,32 +165,43 @@ serve(async (req) => {
         return jsonResponse({ success: false, error: "user_id is required" }, 400);
       }
 
+      const targetRole = await roleOf(body.user_id);
+
       // A ketua may not grant admin, nor modify/demote an existing admin.
-      if (callerRole !== "admin") {
-        const { data: targetProfile } = await admin
-          .from("profiles")
-          .select("role")
-          .eq("id", body.user_id)
-          .maybeSingle();
-        const targetRole = targetProfile?.role ?? "";
-        if (role === "admin" || targetRole === "admin") {
-          return jsonResponse(
-            {
-              success: false,
-              error: "Only an admin can grant or modify an admin account",
-            },
-            403,
-          );
-        }
+      if (
+        callerRole !== "admin" &&
+        (body.role === "admin" || targetRole === "admin")
+      ) {
+        return jsonResponse(
+          {
+            success: false,
+            error: "Only an admin can grant or modify an admin account",
+          },
+          403,
+        );
       }
 
-      const attributes: Record<string, unknown> = {
-        user_metadata: {
+      if (
+        targetRole === "admin" && body.role && body.role !== "admin" &&
+        await adminCount() <= 1
+      ) {
+        return jsonResponse(
+          { success: false, error: "The last admin cannot be demoted" },
+          409,
+        );
+      }
+
+      // Only fields that were actually sent are changed. In particular a
+      // missing role must not silently demote the account to viewer.
+      const changes = Object.fromEntries(
+        Object.entries({
           full_name: body.full_name,
           username: body.username,
-          role,
-        },
-      };
+          role: body.role,
+        }).filter(([, value]) => value !== undefined && value !== null),
+      );
+
+      const attributes: Record<string, unknown> = { user_metadata: changes };
       if (body.email) attributes.email = body.email;
       if (body.password) attributes.password = body.password;
 
@@ -179,10 +214,9 @@ serve(async (req) => {
       const { data, error: profileUpdateError } = await admin
         .from("profiles")
         .update({
-          email: body.email,
-          full_name: body.full_name,
-          username: body.username,
-          role,
+          ...changes,
+          ...(body.email ? { email: body.email } : {}),
+          updated_at: new Date().toISOString(),
         })
         .eq("id", body.user_id)
         .select("updated_at")
@@ -201,26 +235,29 @@ serve(async (req) => {
         return jsonResponse({ success: false, error: "user_id is required" }, 400);
       }
 
-      // A ketua may not delete an admin account.
-      if (callerRole !== "admin") {
-        const { data: targetProfile } = await admin
-          .from("profiles")
-          .select("role")
-          .eq("id", body.user_id)
-          .maybeSingle();
-        if ((targetProfile?.role ?? "") === "admin") {
-          return jsonResponse(
-            { success: false, error: "Only an admin can delete an admin account" },
-            403,
-          );
-        }
+      if (body.user_id === authData.user.id) {
+        return jsonResponse(
+          { success: false, error: "You cannot delete your own account" },
+          409,
+        );
       }
 
-      await admin.from("profiles").delete().eq("id", body.user_id);
+      const targetRole = await roleOf(body.user_id);
+      // A ketua may not delete an admin account.
+      if (callerRole !== "admin" && targetRole === "admin") {
+        return jsonResponse(
+          { success: false, error: "Only an admin can delete an admin account" },
+          403,
+        );
+      }
+
+      // Auth first: profiles cascades from it. Deleting the profile first left
+      // a login without a profile whenever the auth call then failed.
       const { error } = await admin.auth.admin.deleteUser(body.user_id);
       if (error && !error.message.toLowerCase().includes("not found")) {
         throw error;
       }
+      await admin.from("profiles").delete().eq("id", body.user_id);
 
       return jsonResponse({ success: true, user_id: body.user_id });
     }

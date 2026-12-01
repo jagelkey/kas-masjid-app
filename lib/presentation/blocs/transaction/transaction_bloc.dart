@@ -100,6 +100,9 @@ class TransactionLoaded extends TransactionState {
 
 class TransactionOperationFailure extends TransactionLoaded {
   final String operationMessage;
+  // Each outcome is a distinct event: without this, a second identical result
+  // compares equal, bloc drops it, and the waiting form never closes.
+  final Object _occurrence = Object();
 
   TransactionOperationFailure(TransactionLoaded state, this.operationMessage)
     : super(
@@ -114,11 +117,12 @@ class TransactionOperationFailure extends TransactionLoaded {
       );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage];
+  List<Object?> get props => [...super.props, operationMessage, _occurrence];
 }
 
 class TransactionOperationSuccess extends TransactionLoaded {
   final String operationMessage;
+  final Object _occurrence = Object();
 
   TransactionOperationSuccess(TransactionLoaded state, this.operationMessage)
     : super(
@@ -133,7 +137,7 @@ class TransactionOperationSuccess extends TransactionLoaded {
       );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage];
+  List<Object?> get props => [...super.props, operationMessage, _occurrence];
 }
 
 class TransactionError extends TransactionState {

@@ -12,6 +12,8 @@ import 'package:printing/printing.dart';
 
 @lazySingleton
 class PdfService {
+  static const _maxPages = 2000;
+
   Future<void> generateReport({
     required List<Transaction> transactions,
     required String period,
@@ -31,6 +33,8 @@ class PdfService {
     doc.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
+        // The default cap of 20 pages makes a long cash book throw.
+        maxPages: _maxPages,
         theme: pw.ThemeData.withFont(base: font, bold: boldFont),
         build: (pw.Context context) {
           return [
@@ -44,8 +48,10 @@ class PdfService {
       ),
     );
 
+    // Saved once: the print sheet may ask for the layout repeatedly.
+    final bytes = await doc.save();
     await Printing.layoutPdf(
-      onLayout: (PdfPageFormat format) async => doc.save(),
+      onLayout: (PdfPageFormat format) async => bytes,
       name: 'Laporan_Kas_${DateFormat('dd_MM_yyyy').format(DateTime.now())}',
     );
   }
@@ -65,6 +71,7 @@ class PdfService {
     doc.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
+        maxPages: _maxPages,
         theme: pw.ThemeData.withFont(base: font, bold: boldFont),
         build: (pw.Context context) {
           return [
@@ -80,8 +87,9 @@ class PdfService {
       ),
     );
 
+    final bytes = await doc.save();
     await Printing.layoutPdf(
-      onLayout: (PdfPageFormat format) async => doc.save(),
+      onLayout: (PdfPageFormat format) async => bytes,
       name: 'Laporan_Qurban_${DateFormat('dd_MM_yyyy').format(DateTime.now())}',
     );
   }
@@ -109,7 +117,9 @@ class PdfService {
               child: pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  if (profile != null) ...[
+                  // A profile without an id is the "not filled in yet"
+                  // placeholder and must not be printed as the mosque's name.
+                  if (profile != null && profile.id != null) ...[
                     pw.Text(
                       profile.name,
                       style: pw.TextStyle(
@@ -126,14 +136,14 @@ class PdfService {
                         ),
                       ),
                     pw.SizedBox(height: 8),
-                  ] else
-                    pw.Text(
-                      title ?? 'Laporan Kas Masjid',
-                      style: pw.TextStyle(
-                        fontSize: 24,
-                        fontWeight: pw.FontWeight.bold,
-                      ),
+                  ],
+                  pw.Text(
+                    title ?? 'Laporan Kas Masjid',
+                    style: pw.TextStyle(
+                      fontSize: 18,
+                      fontWeight: pw.FontWeight.bold,
                     ),
+                  ),
                   pw.Text(period, style: const pw.TextStyle(fontSize: 14)),
                 ],
               ),
@@ -214,17 +224,24 @@ class PdfService {
           // (this is an offline-first app). Fall back to no logo on timeout.
           final client = HttpClient()
             ..connectionTimeout = const Duration(seconds: 5);
-          final request = await client
-              .getUrl(Uri.parse(profile!.logoUrl!))
-              .timeout(const Duration(seconds: 5));
-          final response = await request.close().timeout(
-            const Duration(seconds: 8),
-          );
-          final bytes = await response
-              .expand((element) => element)
-              .toList()
-              .timeout(const Duration(seconds: 8));
-          return pw.MemoryImage(Uint8List.fromList(bytes));
+          try {
+            final request = await client
+                .getUrl(Uri.parse(profile!.logoUrl!))
+                .timeout(const Duration(seconds: 5));
+            final response = await request.close().timeout(
+              const Duration(seconds: 8),
+            );
+            // An error page is not an image; feeding it to the PDF would make
+            // the whole report fail.
+            if (response.statusCode != HttpStatus.ok) return null;
+            final bytes = await response
+                .expand((element) => element)
+                .toList()
+                .timeout(const Duration(seconds: 8));
+            return pw.MemoryImage(Uint8List.fromList(bytes));
+          } finally {
+            client.close(force: true);
+          }
         }
       }
     } catch (e) {

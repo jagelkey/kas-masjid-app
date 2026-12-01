@@ -80,6 +80,7 @@ class TransactionRepositoryImpl implements TransactionRepository {
 
   @override
   Future<void> addTransaction(domain.Transaction transaction) async {
+    _requireValidAmount(transaction.amount);
     // Wrapped in a transaction so the audit trail entry can never be lost
     // (or the write silently un-recorded) if the app is killed between the
     // two statements.
@@ -114,6 +115,7 @@ class TransactionRepositoryImpl implements TransactionRepository {
   @override
   Future<void> updateTransaction(domain.Transaction transaction) async {
     if (transaction.id == null) return;
+    _requireValidAmount(transaction.amount);
 
     // Check existing sync status and remoteId
     final existing = await (_db.select(
@@ -275,6 +277,12 @@ class TransactionRepositoryImpl implements TransactionRepository {
 
     final rows = await query.get();
     return rows.fold<double>(0.0, (sum, row) => sum + row.amount);
+  }
+
+  void _requireValidAmount(double amount) {
+    if (!amount.isFinite || amount <= 0) {
+      throw Exception('Nominal harus lebih dari 0');
+    }
   }
 
   // Mappers

@@ -225,7 +225,17 @@ class DashboardPage extends StatelessWidget {
                       color: Colors.white,
                     );
                   }
-                  if (!syncState.isSuccess) {
+                  if (context.watch<AuthBloc>().state is AuthOffline) {
+                    return const AppStatusPill(
+                      label: 'OFFLINE',
+                      icon: Icons.cloud_off_rounded,
+                      color: AppColors.gold,
+                    );
+                  }
+                  final hasPending = state.transactions.any(
+                    (t) => t.syncStatus != SyncStatus.synced,
+                  );
+                  if (!syncState.isSuccess || hasPending) {
                     return const AppStatusPill(
                       label: 'ANTRI',
                       icon: Icons.cloud_queue_rounded,
@@ -418,13 +428,14 @@ class DashboardPage extends StatelessWidget {
   Widget _buildExpenseInsight(BuildContext context, TransactionLoaded state) {
     final now = DateTime.now();
     final startOfMonth = DateTime(now.year, now.month);
-    final endOfMonth = DateTime(now.year, now.month + 1);
+    // Same window as the "Pengeluaran" total above: month start to end of today.
+    final startOfTomorrow = DateTime(now.year, now.month, now.day + 1);
     final totals = <String, double>{};
 
     for (final transaction in state.transactions) {
       if (transaction.type.name != 'expense') continue;
       if (transaction.date.isBefore(startOfMonth) ||
-          !transaction.date.isBefore(endOfMonth)) {
+          !transaction.date.isBefore(startOfTomorrow)) {
         continue;
       }
       totals.update(

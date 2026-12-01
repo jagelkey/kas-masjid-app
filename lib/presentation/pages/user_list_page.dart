@@ -10,7 +10,6 @@ import 'package:masjid_app/domain/repositories/user_repository.dart';
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
 import 'package:uuid/uuid.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 
 class UserListPage extends StatefulWidget {
   const UserListPage({super.key});
@@ -22,6 +21,37 @@ class UserListPage extends StatefulWidget {
 class _UserListPageState extends State<UserListPage> {
   final _userRepository = GetIt.I<UserRepository>();
   final _authLocalDatasource = GetIt.I<AuthLocalDatasource>();
+  late Stream<List<UserEntity>> _users = _userRepository.watchUsers();
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  bool _isSelf(UserEntity user) {
+    final authState = context.read<AuthBloc>().state;
+    String? currentUserId;
+    String? currentEmail;
+    if (authState is Authenticated) {
+      currentUserId = authState.user.id;
+      currentEmail = authState.user.email;
+    } else if (authState is AuthOffline) {
+      currentUserId = authState.user.id;
+      currentEmail = authState.user.email;
+    }
+
+    final isSelfId =
+        currentUserId != null &&
+        ((user.remoteId != null && user.remoteId == currentUserId) ||
+            user.id.toString() == currentUserId ||
+            'local_${user.id}' == currentUserId);
+    final isSelfEmail =
+        currentEmail != null &&
+        user.email.trim().toLowerCase() == currentEmail.trim().toLowerCase();
+    return isSelfId || isSelfEmail;
+  }
 
   AdminUserService _adminUserService() {
     try {
@@ -49,7 +79,7 @@ class _UserListPageState extends State<UserListPage> {
         return Scaffold(
           appBar: AppBar(title: const Text('Manajemen Pengguna')),
           body: StreamBuilder<List<UserEntity>>(
-            stream: _userRepository.watchUsers(),
+            stream: _users,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Center(child: CircularProgressIndicator());
@@ -68,7 +98,9 @@ class _UserListPageState extends State<UserListPage> {
                       const Text('Gagal memuat data pengguna'),
                       const SizedBox(height: 8),
                       FilledButton.tonal(
-                        onPressed: () => setState(() {}),
+                        onPressed: () => setState(
+                          () => _users = _userRepository.watchUsers(),
+                        ),
                         child: const Text('Coba Lagi'),
                       ),
                     ],
@@ -162,7 +194,9 @@ class _UserListPageState extends State<UserListPage> {
                         if (value.trim().length < 3) {
                           return 'Username minimal 3 karakter';
                         }
-                        if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(value.trim())) {
+                        if (!RegExp(
+                          r'^[a-zA-Z0-9_]+$',
+                        ).hasMatch(value.trim())) {
                           return 'Username hanya huruf, angka, underscore';
                         }
                         return null;
@@ -178,7 +212,9 @@ class _UserListPageState extends State<UserListPage> {
                         if (value == null || value.trim().isEmpty) {
                           return 'Email wajib diisi';
                         }
-                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim())) {
+                        if (!RegExp(
+                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                        ).hasMatch(value.trim())) {
                           return 'Format email tidak valid';
                         }
                         return null;
@@ -221,8 +257,14 @@ class _UserListPageState extends State<UserListPage> {
                       decoration: const InputDecoration(labelText: 'Role'),
                       items: [
                         if (isCallerAdmin)
-                          const DropdownMenuItem(value: 'admin', child: Text('Admin')),
-                        const DropdownMenuItem(value: 'ketua', child: Text('Ketua')),
+                          const DropdownMenuItem(
+                            value: 'admin',
+                            child: Text('Admin'),
+                          ),
+                        const DropdownMenuItem(
+                          value: 'ketua',
+                          child: Text('Ketua'),
+                        ),
                         const DropdownMenuItem(
                           value: 'bendahara',
                           child: Text('Bendahara'),
@@ -231,7 +273,10 @@ class _UserListPageState extends State<UserListPage> {
                           value: 'sekretaris',
                           child: Text('Sekretaris'),
                         ),
-                        const DropdownMenuItem(value: 'viewer', child: Text('Viewer')),
+                        const DropdownMenuItem(
+                          value: 'viewer',
+                          child: Text('Viewer'),
+                        ),
                       ],
                       onChanged: (value) {
                         if (value != null) {
@@ -279,129 +324,77 @@ class _UserListPageState extends State<UserListPage> {
   ) async {
     try {
       final normalizedUsername = username.trim().toLowerCase();
+      final normalizedEmail = email.trim().toLowerCase();
+      final trimmedName = name.trim();
       final existingUsers = await _userRepository.getUsers();
-      final emailExists = existingUsers.any(
-        (u) => u.email.toLowerCase() == email.toLowerCase(),
-      );
-      final usernameExists = existingUsers.any(
+      if (existingUsers.any((u) => u.email.toLowerCase() == normalizedEmail)) {
+        _showMessage('Email sudah terdaftar');
+        return;
+      }
+      if (existingUsers.any(
         (u) => (u.username ?? '').toLowerCase() == normalizedUsername,
+      )) {
+        _showMessage('Username sudah terdaftar');
+        return;
+      }
+
+      final result = await _adminUserService().createUser(
+        email: normalizedEmail,
+        password: password,
+        fullName: trimmedName,
+        username: normalizedUsername,
+        role: role,
       );
-      if (emailExists) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Email sudah terdaftar')),
-          );
-        }
-        return;
-      }
-      if (usernameExists) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Username sudah terdaftar')),
-          );
-        }
+      final created = result.isSuccess && result.userId != null;
+
+      // The server refusing (duplicate account, no permission) is final.
+      // Queueing it offline would only fail again on every sync.
+      if (!created && !result.isDeferred) {
+        _showMessage('Gagal menambah pengguna: ${result.message}');
         return;
       }
 
-      // Generate a local ID for offline user
-      String userId = const Uuid().v4();
-      int syncStatus = domain_status.SyncStatus.pendingCreate.index;
-
-      // Check connectivity and try to create online first
-      final connectivityResult = await Connectivity().checkConnectivity();
-      final isOnline =
-          connectivityResult.contains(ConnectivityResult.mobile) ||
-          connectivityResult.contains(ConnectivityResult.wifi);
-
-      if (isOnline) {
-        try {
-          final result = await _adminUserService().createUser(
-            email: email,
-            password: password,
-            fullName: name,
-            username: normalizedUsername,
-            role: role,
-          );
-          if (result.isSuccess && result.userId != null) {
-            userId = result.userId!;
-            syncStatus = domain_status.SyncStatus.synced.index;
-          } else {
-            throw Exception(result.message ?? 'Admin user backend gagal');
-          }
-        } catch (e) {
-          debugPrint('Gagal create user online: $e');
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Gagal buat user online: $e. Menyimpan offline...',
-                ),
-              ),
-            );
-          }
-        }
-      } else {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Offline: User dibuat lokal. Password hanya tersimpan di perangkat ini.',
-              ),
-            ),
-          );
-        }
-      }
+      // Offline accounts get a temporary local id until they are uploaded.
+      final userId = created ? result.userId! : const Uuid().v4();
 
       // 1. Save credentials securely (so they can login offline).
       // markAsLastLoggedIn: false -- this account belongs to someone else. The
       // admin doing the provisioning must stay the current user on this device.
       await _authLocalDatasource.saveCredentials(
-        email: email,
+        email: normalizedEmail,
         password: password,
         role: role,
         userId: userId,
-        metadata: {'full_name': name, 'username': normalizedUsername},
+        metadata: {'full_name': trimmedName, 'username': normalizedUsername},
         username: normalizedUsername,
         markAsLastLoggedIn: false,
       );
-
-      // If offline, save pending password for sync
-      if (!isOnline ||
-          syncStatus == domain_status.SyncStatus.pendingCreate.index) {
+      if (!created) {
         await _authLocalDatasource.savePendingUserPassword(userId, password);
       }
 
       // 2. Save user profile to local database
-      final newUser = UserEntity(
-        remoteId: userId, // Use UUID as remoteId for offline users too
-        email: email,
-        username: normalizedUsername,
-        fullName: name,
-        role: role,
-        syncStatus: syncStatus,
+      await _userRepository.addUser(
+        UserEntity(
+          remoteId: userId,
+          email: normalizedEmail,
+          username: normalizedUsername,
+          fullName: trimmedName,
+          role: role,
+          syncStatus: created
+              ? domain_status.SyncStatus.synced.index
+              : domain_status.SyncStatus.pendingCreate.index,
+        ),
       );
 
-      await _userRepository.addUser(newUser);
-
-      if (mounted) {
-        final isSynced =
-            isOnline && syncStatus == domain_status.SyncStatus.synced.index;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              isSynced
-                  ? 'Pengguna berhasil ditambahkan dan disinkronkan'
-                  : 'Pengguna berhasil ditambahkan (Lokal)',
-            ),
-          ),
-        );
-      }
+      _showMessage(
+        created
+            ? 'Pengguna berhasil ditambahkan dan disinkronkan'
+            : 'Pengguna disimpan di perangkat. Akan dibuat di server saat '
+                  'sinkronisasi.',
+      );
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Gagal menambah pengguna: $e')));
-      }
+      _showMessage('Gagal menambah pengguna: $e');
     }
   }
 
@@ -508,30 +501,8 @@ class _UserListPageState extends State<UserListPage> {
       return;
     }
 
-    final authState = context.read<AuthBloc>().state;
-    String? currentUserId;
-    String? currentEmail;
-    if (authState is Authenticated) {
-      currentUserId = authState.user.id;
-      currentEmail = authState.user.email;
-    } else if (authState is AuthOffline) {
-      currentUserId = authState.user.id;
-      currentEmail = authState.user.email;
-    }
-
-    final isSelfId = currentUserId != null &&
-        ((user.remoteId != null && user.remoteId == currentUserId) ||
-            user.id.toString() == currentUserId ||
-            'local_${user.id}' == currentUserId);
-    final isSelfEmail = currentEmail != null &&
-        user.email.trim().toLowerCase() == currentEmail.trim().toLowerCase();
-
-    if (isSelfId || isSelfEmail) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Anda tidak dapat menghapus akun Anda sendiri'),
-        ),
-      );
+    if (_isSelf(user)) {
+      _showMessage('Anda tidak dapat menghapus akun Anda sendiri');
       return;
     }
 
@@ -603,6 +574,7 @@ class _UserListPageState extends State<UserListPage> {
       return;
     }
 
+    final isSelf = _isSelf(user);
     final nameController = TextEditingController(text: user.fullName);
     final usernameController = TextEditingController(text: user.username);
     final emailController = TextEditingController(text: user.email);
@@ -651,7 +623,9 @@ class _UserListPageState extends State<UserListPage> {
                         if (value.trim().length < 3) {
                           return 'Username minimal 3 karakter';
                         }
-                        if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(value.trim())) {
+                        if (!RegExp(
+                          r'^[a-zA-Z0-9_]+$',
+                        ).hasMatch(value.trim())) {
                           return 'Username hanya huruf, angka, underscore';
                         }
                         return null;
@@ -667,7 +641,9 @@ class _UserListPageState extends State<UserListPage> {
                         if (value == null || value.trim().isEmpty) {
                           return 'Email wajib diisi';
                         }
-                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim())) {
+                        if (!RegExp(
+                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                        ).hasMatch(value.trim())) {
                           return 'Format email tidak valid';
                         }
                         return null;
@@ -695,7 +671,9 @@ class _UserListPageState extends State<UserListPage> {
                       obscureText: obscurePassword,
                       textInputAction: TextInputAction.done,
                       validator: (value) {
-                        if (value != null && value.isNotEmpty && value.length < 6) {
+                        if (value != null &&
+                            value.isNotEmpty &&
+                            value.length < 6) {
                           return 'Password minimal 6 karakter';
                         }
                         return null;
@@ -705,11 +683,22 @@ class _UserListPageState extends State<UserListPage> {
                     DropdownButtonFormField<String>(
                       key: ValueKey(selectedRole),
                       initialValue: selectedRole,
-                      decoration: const InputDecoration(labelText: 'Role'),
+                      decoration: InputDecoration(
+                        labelText: 'Role',
+                        helperText: isSelf
+                            ? 'Role akun sendiri tidak dapat diubah'
+                            : null,
+                      ),
                       items: [
                         if (isCallerAdmin)
-                          const DropdownMenuItem(value: 'admin', child: Text('Admin')),
-                        const DropdownMenuItem(value: 'ketua', child: Text('Ketua')),
+                          const DropdownMenuItem(
+                            value: 'admin',
+                            child: Text('Admin'),
+                          ),
+                        const DropdownMenuItem(
+                          value: 'ketua',
+                          child: Text('Ketua'),
+                        ),
                         const DropdownMenuItem(
                           value: 'bendahara',
                           child: Text('Bendahara'),
@@ -718,13 +707,18 @@ class _UserListPageState extends State<UserListPage> {
                           value: 'sekretaris',
                           child: Text('Sekretaris'),
                         ),
-                        const DropdownMenuItem(value: 'viewer', child: Text('Viewer')),
+                        const DropdownMenuItem(
+                          value: 'viewer',
+                          child: Text('Viewer'),
+                        ),
                       ],
-                      onChanged: (value) {
-                        if (value != null) {
-                          setState(() => selectedRole = value);
-                        }
-                      },
+                      onChanged: isSelf
+                          ? null
+                          : (value) {
+                              if (value != null) {
+                                setState(() => selectedRole = value);
+                              }
+                            },
                     ),
                   ],
                 ),
@@ -767,141 +761,109 @@ class _UserListPageState extends State<UserListPage> {
     String password,
   ) async {
     try {
-      final connectivityResult = await Connectivity().checkConnectivity();
-      final isOnline =
-          connectivityResult.contains(ConnectivityResult.mobile) ||
-          connectivityResult.contains(ConnectivityResult.wifi);
-
       final normalizedEmail = email.trim().toLowerCase();
       final normalizedUsername = username.trim().toLowerCase();
       final trimmedName = name.trim();
+      final newPassword = password.isNotEmpty ? password : null;
 
-      // Handle Pending Create User (Promote to Online)
-      if (user.syncStatus == domain_status.SyncStatus.pendingCreate.index) {
-        if (isOnline && password.isNotEmpty) {
-          try {
-            final result = await _adminUserService().createUser(
-              email: normalizedEmail,
-              password: password,
-              fullName: trimmedName,
-              username: normalizedUsername,
-              role: role,
-            );
-
-            if (result.isSuccess && result.userId != null) {
-              final updatedUser = UserEntity(
-                id: user.id,
-                remoteId: result.userId!,
-                email: normalizedEmail,
-                username: normalizedUsername,
-                fullName: trimmedName,
-                role: role,
-                syncStatus: domain_status.SyncStatus.synced.index,
-              );
-              await _userRepository.updateUser(updatedUser);
-              await _authLocalDatasource.updateProfile(
-                currentEmail: user.email,
-                newEmail: normalizedEmail,
-                newUsername: normalizedUsername,
-                newFullName: trimmedName,
-                newPassword: password,
-                role: role,
-                userId: result.userId!,
-              );
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('User baru berhasil disinkronkan ke server'),
-                  ),
-                );
-              }
-              return;
-            }
-          } catch (e) {
-            debugPrint('Gagal create user online saat edit: $e');
-            // Continue to local update
-          }
-        }
+      final others = (await _userRepository.getUsers()).where(
+        (u) => u.id != user.id,
+      );
+      if (others.any((u) => u.email.toLowerCase() == normalizedEmail)) {
+        _showMessage('Email sudah digunakan user lain');
+        return;
+      }
+      if (others.any(
+        (u) => (u.username ?? '').toLowerCase() == normalizedUsername,
+      )) {
+        _showMessage('Username sudah digunakan user lain');
+        return;
       }
 
-      // 1. Update on Server (if user has remoteId and online)
-      bool syncedOnline = false;
-      if (user.remoteId != null && isOnline) {
-        final result = await _adminUserService().updateUser(
+      final localId = user.remoteId ?? 'local_${user.id}';
+      final neverUploaded =
+          user.syncStatus == domain_status.SyncStatus.pendingCreate.index;
+
+      AdminUserResult? result;
+      if (neverUploaded) {
+        // Not on the server yet: this is still a "create", which needs the
+        // initial password.
+        final initialPassword =
+            newPassword ??
+            await _authLocalDatasource.getPendingUserPassword(localId);
+        if (initialPassword != null) {
+          result = await _adminUserService().createUser(
+            email: normalizedEmail,
+            password: initialPassword,
+            fullName: trimmedName,
+            username: normalizedUsername,
+            role: role,
+          );
+        }
+      } else if (user.remoteId != null) {
+        result = await _adminUserService().updateUser(
           userId: user.remoteId!,
           email: normalizedEmail,
           fullName: trimmedName,
           username: normalizedUsername,
           role: role,
-          password: password.isNotEmpty ? password : null,
+          password: newPassword,
         );
-        if (!result.isSuccess && !result.isBackendUnavailable) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Gagal update user online: ${result.message}',
-                ),
-              ),
-            );
-          }
-          return;
-        }
-        if (result.isSuccess) {
-          syncedOnline = true;
-        }
       }
 
+      if (result != null && !result.isSuccess && !result.isDeferred) {
+        _showMessage('Gagal update user online: ${result.message}');
+        return;
+      }
+      final synced = result?.isSuccess ?? false;
+      final remoteId = synced && neverUploaded
+          ? result!.userId ?? localId
+          : localId;
+
       // 2. Always update local credential store so offline auth matches updated values
-      final targetUserId = user.remoteId ?? 'local_${user.id}';
       await _authLocalDatasource.updateProfile(
         currentEmail: user.email,
         newEmail: normalizedEmail,
         newUsername: normalizedUsername,
         newFullName: trimmedName,
-        newPassword: password.isNotEmpty ? password : null,
+        newPassword: newPassword,
         role: role,
-        userId: targetUserId,
+        userId: remoteId,
       );
 
-      if (password.isNotEmpty && user.remoteId != null && !isOnline) {
+      // Queued changes keep the password so the next sync can apply it.
+      if (!synced && newPassword != null) {
         await _authLocalDatasource.savePendingUserPassword(
-          targetUserId,
-          password,
+          localId,
+          newPassword,
         );
+      } else if (synced) {
+        await _authLocalDatasource.deletePendingUserPassword(localId);
       }
 
       // 3. Update local SQLite DB
-      int newSyncStatus = syncedOnline
-          ? domain_status.SyncStatus.synced.index
-          : (user.syncStatus == domain_status.SyncStatus.pendingCreate.index
-              ? domain_status.SyncStatus.pendingCreate.index
-              : domain_status.SyncStatus.pendingUpdate.index);
-
-      final updatedUser = UserEntity(
-        id: user.id,
-        remoteId: user.remoteId,
-        email: normalizedEmail,
-        username: normalizedUsername,
-        fullName: trimmedName,
-        role: role,
-        syncStatus: newSyncStatus,
+      await _userRepository.updateUser(
+        UserEntity(
+          id: user.id,
+          remoteId: remoteId == 'local_${user.id}' ? null : remoteId,
+          email: normalizedEmail,
+          username: normalizedUsername,
+          fullName: trimmedName,
+          role: role,
+          syncStatus: synced
+              ? domain_status.SyncStatus.synced.index
+              : domain_status.SyncStatus.pendingUpdate.index,
+        ),
       );
 
-      await _userRepository.updateUser(updatedUser);
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('User berhasil diperbarui')),
-        );
-      }
+      _showMessage(
+        synced
+            ? 'User berhasil diperbarui'
+            : 'Perubahan disimpan dan akan dikirim saat sinkronisasi',
+      );
     } catch (e) {
-      if (mounted) {
-        final errorMsg = e.toString().replaceFirst('Exception: ', '');
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Gagal update user: $errorMsg')));
-      }
+      final errorMsg = e.toString().replaceFirst('Exception: ', '');
+      _showMessage('Gagal update user: $errorMsg');
     }
   }
 }

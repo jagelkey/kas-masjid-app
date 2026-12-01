@@ -185,6 +185,8 @@ class QurbanLoaded extends QurbanState {
 class QurbanOperationSuccess extends QurbanLoaded {
   final String operationMessage;
   final bool shouldPop;
+  // Each outcome is distinct, otherwise a repeated identical result is dropped.
+  final Object _occurrence = Object();
 
   QurbanOperationSuccess(
     QurbanLoaded state,
@@ -200,11 +202,17 @@ class QurbanOperationSuccess extends QurbanLoaded {
        );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage, shouldPop];
+  List<Object?> get props => [
+    ...super.props,
+    operationMessage,
+    shouldPop,
+    _occurrence,
+  ];
 }
 
 class QurbanOperationFailure extends QurbanLoaded {
   final String operationMessage;
+  final Object _occurrence = Object();
 
   QurbanOperationFailure(QurbanLoaded state, this.operationMessage)
     : super(
@@ -217,7 +225,7 @@ class QurbanOperationFailure extends QurbanLoaded {
       );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage];
+  List<Object?> get props => [...super.props, operationMessage, _occurrence];
 }
 
 class QurbanError extends QurbanState {

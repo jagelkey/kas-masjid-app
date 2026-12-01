@@ -271,8 +271,8 @@ class _EditProfilePageState extends State<EditProfilePage> {
                   validator: (value) {
                     if (value == null || value.isEmpty) return 'Wajib diisi';
                     if (!RegExp(
-                      r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$',
-                    ).hasMatch(value)) {
+                      r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                    ).hasMatch(value.trim())) {
                       return 'Format email tidak valid';
                     }
                     return null;

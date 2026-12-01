@@ -151,8 +151,8 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
                 context.read<ProfileBloc>().add(
                   SaveProfile(
                     MosqueProfile(
-                      name: _mosqueNameController.text,
-                      address: _mosqueAddressController.text,
+                      name: _mosqueNameController.text.trim(),
+                      address: _mosqueAddressController.text.trim(),
                     ),
                   ),
                 );
@@ -202,8 +202,9 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
                         'Nama Masjid',
                         Icons.home_filled,
                       ),
-                      validator: (value) =>
-                          value!.isEmpty ? 'Nama masjid wajib diisi' : null,
+                      validator: (value) => value!.trim().isEmpty
+                          ? 'Nama masjid wajib diisi'
+                          : null,
                     ),
                     const SizedBox(height: 16),
                     TextFormField(
@@ -213,8 +214,9 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
                         Icons.location_on_outlined,
                       ),
                       maxLines: 2,
-                      validator: (value) =>
-                          value!.isEmpty ? 'Alamat masjid wajib diisi' : null,
+                      validator: (value) => value!.trim().isEmpty
+                          ? 'Alamat masjid wajib diisi'
+                          : null,
                     ),
                   ],
                 ),
@@ -229,8 +231,9 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
                         'Nama Lengkap Admin',
                         Icons.badge_outlined,
                       ),
-                      validator: (value) =>
-                          value!.isEmpty ? 'Nama admin wajib diisi' : null,
+                      validator: (value) => value!.trim().isEmpty
+                          ? 'Nama admin wajib diisi'
+                          : null,
                     ),
                     const SizedBox(height: 16),
                     TextFormField(
@@ -262,7 +265,7 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
                         final email = value?.trim() ?? '';
                         if (email.isEmpty) return 'Email wajib diisi';
                         if (!RegExp(
-                          r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$',
+                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
                         ).hasMatch(email)) {
                           return 'Format email tidak valid';
                         }

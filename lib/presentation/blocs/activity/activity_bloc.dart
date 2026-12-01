@@ -62,16 +62,19 @@ class ActivityLoaded extends ActivityState {
 
 class ActivityOperationFailure extends ActivityLoaded {
   final String operationMessage;
-  const ActivityOperationFailure(super.activities, this.operationMessage);
+  // Each outcome is distinct, otherwise a repeated identical result is dropped.
+  final Object _occurrence = Object();
+  ActivityOperationFailure(super.activities, this.operationMessage);
   @override
-  List<Object?> get props => [activities, operationMessage];
+  List<Object?> get props => [activities, operationMessage, _occurrence];
 }
 
 class ActivityOperationSuccess extends ActivityLoaded {
   final String operationMessage;
-  const ActivityOperationSuccess(super.activities, this.operationMessage);
+  final Object _occurrence = Object();
+  ActivityOperationSuccess(super.activities, this.operationMessage);
   @override
-  List<Object?> get props => [activities, operationMessage];
+  List<Object?> get props => [activities, operationMessage, _occurrence];
 }
 
 class ActivityError extends ActivityState {

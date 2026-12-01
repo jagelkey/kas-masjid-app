@@ -1,4 +1,5 @@
 import 'package:bloc/bloc.dart';
+import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
 import 'package:injectable/injectable.dart';
 import 'package:masjid_app/domain/entities/mosque_profile.dart';
@@ -41,9 +42,15 @@ class ProfileLoaded extends ProfileState {
 
 class ProfileOperationFailure extends ProfileLoaded {
   final String operationMessage;
-  const ProfileOperationFailure(super.profile, this.operationMessage);
+  final Object _occurrence = Object();
+  ProfileOperationFailure(super.profile, this.operationMessage);
   @override
-  List<Object?> get props => [profile, isSaving, operationMessage];
+  List<Object?> get props => [
+    profile,
+    isSaving,
+    operationMessage,
+    _occurrence,
+  ];
 }
 
 class ProfileError extends ProfileState {
@@ -58,8 +65,12 @@ class ProfileError extends ProfileState {
 class ProfileBloc extends Bloc<ProfileEvent, ProfileState> {
   final MosqueProfileRepository _repository;
 
+  /// Shown until a profile exists. It has no id, which is how screens and
+  /// reports tell it apart from real data.
+  static const emptyProfile = MosqueProfile(name: 'Profil masjid belum diisi');
+
   ProfileBloc(this._repository) : super(ProfileInitial()) {
-    on<LoadProfile>(_onLoadProfile);
+    on<LoadProfile>(_onLoadProfile, transformer: restartable());
     on<SaveProfile>(_onSaveProfile);
   }
 
@@ -68,28 +79,22 @@ class ProfileBloc extends Bloc<ProfileEvent, ProfileState> {
     Emitter<ProfileState> emit,
   ) async {
     emit(ProfileLoading());
-    try {
-      final profile = await _repository.getProfile();
-      if (profile != null) {
-        emit(ProfileLoaded(profile));
-      } else {
-        // Return default empty profile if not found
-        emit(
-          const ProfileLoaded(
-            MosqueProfile(name: 'Nama Masjid', address: 'Alamat Masjid'),
-          ),
-        );
-      }
-    } catch (e) {
-      emit(ProfileError(e.toString()));
-    }
+    // A subscription, not a one-off read: the profile usually arrives from the
+    // first sync, well after this bloc was created.
+    await emit.forEach<MosqueProfile?>(
+      _repository.watchProfile(),
+      onData: (profile) => ProfileLoaded(profile ?? emptyProfile),
+      onError: (e, s) => ProfileError(e.toString()),
+    );
   }
 
   Future<void> _onSaveProfile(
     SaveProfile event,
     Emitter<ProfileState> emit,
   ) async {
-    if (state is ProfileLoaded) {
+    final current = state;
+    final previous = current is ProfileLoaded ? current.profile : null;
+    if (previous != null) {
       emit(ProfileLoaded(event.profile, isSaving: true));
     } else {
       emit(ProfileLoading());
@@ -97,15 +102,11 @@ class ProfileBloc extends Bloc<ProfileEvent, ProfileState> {
 
     try {
       await _repository.saveProfile(event.profile);
-      emit(ProfileLoaded(event.profile, isSaving: false));
+      final saved = await _repository.getProfile();
+      emit(ProfileLoaded(saved ?? event.profile));
     } catch (e) {
-      if (state is ProfileLoaded) {
-        emit(
-          ProfileOperationFailure(
-            (state as ProfileLoaded).profile,
-            e.toString(),
-          ),
-        );
+      if (previous != null) {
+        emit(ProfileOperationFailure(previous, e.toString()));
       } else {
         emit(ProfileError(e.toString()));
       }

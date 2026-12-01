@@ -45,9 +45,9 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
     if (activity != null) {
       _selectedDate = activity.date;
       _selectedTime = TimeOfDay.fromDateTime(activity.date);
-      _selectedType = _types.contains(activity.type)
-          ? activity.type
-          : 'Pengajian';
+      // Keep a type this list doesn't know instead of silently rewriting it.
+      if (!_types.contains(activity.type)) _types.add(activity.type);
+      _selectedType = activity.type;
     } else {
       _selectedDate = DateTime.now();
       _selectedTime = TimeOfDay.now();
@@ -94,7 +94,7 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
                 TextFormField(
                   controller: _titleController,
                   decoration: const InputDecoration(labelText: 'Nama Kegiatan'),
-                  validator: (v) => v!.isEmpty ? 'Wajib diisi' : null,
+                  validator: (v) => v!.trim().isEmpty ? 'Wajib diisi' : null,
                 ),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
@@ -120,11 +120,19 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
                     Expanded(
                       child: InkWell(
                         onTap: () async {
+                          // The range always contains the current value, which
+                          // the picker requires.
+                          final first = DateTime(2020);
+                          final last = DateTime(2100, 12, 31);
                           final date = await showDatePicker(
                             context: context,
                             initialDate: _selectedDate,
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2030),
+                            firstDate: _selectedDate.isBefore(first)
+                                ? _selectedDate
+                                : first,
+                            lastDate: _selectedDate.isAfter(last)
+                                ? _selectedDate
+                                : last,
                           );
                           if (date != null) {
                             setState(() => _selectedDate = date);
@@ -207,6 +215,11 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
     );
   }
 
+  String? _emptyToNull(String value) {
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   void _submit() {
     if (_isSubmitting) return;
     if (_formKey.currentState!.validate()) {
@@ -225,11 +238,11 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
         syncStatus:
             widget.activity?.syncStatus ??
             domain_status.SyncStatus.pendingCreate,
-        title: _titleController.text,
+        title: _titleController.text.trim(),
         type: _selectedType,
         date: dateTime,
-        picName: _picController.text,
-        description: _descriptionController.text,
+        picName: _emptyToNull(_picController.text),
+        description: _emptyToNull(_descriptionController.text),
       );
 
       if (widget.activity == null) {

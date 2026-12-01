@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
+import 'package:masjid_app/presentation/blocs/activity/activity_bloc.dart';
 import 'package:masjid_app/presentation/blocs/sync/sync_cubit.dart';
+import 'package:masjid_app/presentation/blocs/transaction/transaction_bloc.dart';
 
 class MainPage extends StatefulWidget {
   final Widget child;
@@ -13,26 +15,55 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> {
+  // Deletes are started from list screens, which have no listener of their own.
+  // Full-screen forms cover this route and report their own failures.
+  void _reportOperationFailure(BuildContext context, String message) {
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: AppColors.danger),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return BlocListener<SyncCubit, SyncState>(
-      listener: (context, state) {
-        if (!state.isSyncing &&
-            !state.isSuccess &&
-            state.errorMessages.isNotEmpty) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Sinkronisasi gagal: ${state.errorMessages.first}'),
-              backgroundColor: AppColors.danger,
-              action: SnackBarAction(
-                label: 'Tutup',
-                textColor: Colors.white,
-                onPressed: () => context.read<SyncCubit>().clearError(),
-              ),
-            ),
-          );
-        }
-      },
+    return MultiBlocListener(
+      listeners: [
+        BlocListener<TransactionBloc, TransactionState>(
+          listener: (context, state) {
+            if (state is TransactionOperationFailure) {
+              _reportOperationFailure(context, state.operationMessage);
+            }
+          },
+        ),
+        BlocListener<ActivityBloc, ActivityState>(
+          listener: (context, state) {
+            if (state is ActivityOperationFailure) {
+              _reportOperationFailure(context, state.operationMessage);
+            }
+          },
+        ),
+        BlocListener<SyncCubit, SyncState>(
+          listener: (context, state) {
+            if (!state.isSyncing &&
+                !state.isSuccess &&
+                state.errorMessages.isNotEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Sinkronisasi gagal: ${state.errorMessages.first}',
+                  ),
+                  backgroundColor: AppColors.danger,
+                  action: SnackBarAction(
+                    label: 'Tutup',
+                    textColor: Colors.white,
+                    onPressed: () => context.read<SyncCubit>().clearError(),
+                  ),
+                ),
+              );
+            }
+          },
+        ),
+      ],
       child: Scaffold(
         body: widget.child,
         bottomNavigationBar: DecoratedBox(
