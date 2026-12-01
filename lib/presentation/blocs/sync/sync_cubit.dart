@@ -51,8 +51,9 @@ class SyncCubit extends Cubit<SyncState> {
       }
     });
 
-    // Trigger initial sync on startup
-    Future.microtask(() => forceSync());
+    // Trigger initial sync on startup. Silent when it can't run (signed out or
+    // offline): the user didn't ask for it.
+    Future.microtask(() => _syncService.syncData());
   }
 
   @override
@@ -62,8 +63,17 @@ class SyncCubit extends Cubit<SyncState> {
     return super.close();
   }
 
+  /// A sync the user asked for: tapping the button must always give feedback,
+  /// including when the sync can't start at all (which the result stream
+  /// doesn't report).
   Future<void> forceSync() async {
-    await _syncService.syncData();
+    final result = await _syncService.syncData();
+    if (isClosed ||
+        result.isSuccess ||
+        result.errors.contains(SyncService.alreadyRunningMessage)) {
+      return;
+    }
+    emit(SyncState.failure(result.errors));
   }
 
   void clearError() {

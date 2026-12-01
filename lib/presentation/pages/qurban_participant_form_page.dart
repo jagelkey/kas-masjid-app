@@ -131,6 +131,10 @@ class _QurbanParticipantFormPageState extends State<QurbanParticipantFormPage> {
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<int?>(
+                      // Rebuilt when packages load or change under the form.
+                      key: ValueKey(
+                        '$_selectedPackageId/${packages.map((p) => p.id).join(',')}',
+                      ),
                       initialValue: _selectedPackageId,
                       decoration: const InputDecoration(
                         labelText: 'Paket cicilan',
@@ -244,6 +248,11 @@ class _QurbanParticipantFormPageState extends State<QurbanParticipantFormPage> {
   }
 
   void _syncSelectedPackage(List<QurbanPackage> packages) {
+    // A package deleted or deactivated meanwhile must not stay selected.
+    if (_selectedPackageId != null &&
+        !packages.any((p) => p.id == _selectedPackageId)) {
+      _selectedPackageId = null;
+    }
     if (_selectedPackageId != null || widget.participant != null) return;
     final currentAmount = double.tryParse(_amountController.text);
     final match = packages.where((p) => p.monthlyAmount == currentAmount);
@@ -266,6 +275,7 @@ class _QurbanParticipantFormPageState extends State<QurbanParticipantFormPage> {
   }
 
   void _submit() {
+    if (_submitted) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() => _submitted = true);
 

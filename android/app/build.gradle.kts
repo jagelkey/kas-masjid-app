@@ -39,18 +39,24 @@ android {
         versionName = flutter.versionName
     }
 
+    // Only defined when key.properties exists. Casting the missing values broke
+    // configuration -- and so even debug builds -- on a fresh checkout.
     signingConfigs {
-        create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String
-            keyPassword = keystoreProperties["keyPassword"] as String
-            storeFile = file(keystoreProperties["storeFile"] as String)
-            storePassword = keystoreProperties["storePassword"] as String
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            // Without the key a release build stays unsigned rather than being
+            // silently signed with the debug key.
+            signingConfig = signingConfigs.findByName("release")
             // Optional: Enable minification for production
             // isMinifyEnabled = true
             // isShrinkResources = true

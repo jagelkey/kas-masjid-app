@@ -155,7 +155,7 @@ class AuthLocalDatasource {
     }
 
     // 1. Handle Password Transfer/Update
-    if (newPassword != null) {
+    if (newPassword != null && newPassword.isNotEmpty) {
       final salt = _generateSaltB64();
       final hash = _hashPasswordWithSalt(newPassword, salt);
       await _storage.write(
@@ -203,19 +203,24 @@ class AuthLocalDatasource {
       value: jsonEncode(metadata),
     );
 
-    // 3. Handle Role & UserId copy if email changed
-    if (newEmail != null && normalizedEmail != normalizedCurrentEmail) {
-      await _storage.write(
-        key: _getUserKey(normalizedEmail, _keyRole),
-        value: role,
-      );
-      await _storage.write(
-        key: _getUserKey(normalizedEmail, _keyUserId),
-        value: userId,
-      );
+    // 3. Role & UserId are always refreshed: an admin changing someone's role
+    // must be reflected in that account's offline login.
+    await _storage.write(
+      key: _getUserKey(normalizedEmail, _keyRole),
+      value: role,
+    );
+    await _storage.write(
+      key: _getUserKey(normalizedEmail, _keyUserId),
+      value: userId,
+    );
 
-      // Update global last email
-      await setLastLoggedInEmail(normalizedEmail);
+    if (newEmail != null && normalizedEmail != normalizedCurrentEmail) {
+      // Follow the rename only if the renamed account is the one signed in
+      // here. An admin editing someone ELSE must not "become" them.
+      final lastEmail = await _storage.read(key: _keyEmail);
+      if (lastEmail?.toLowerCase() == normalizedCurrentEmail) {
+        await setLastLoggedInEmail(normalizedEmail);
+      }
 
       // Cleanup old email credentials
       await _storage.delete(
@@ -233,17 +238,18 @@ class AuthLocalDatasource {
       );
     }
 
-    // 4. Handle Username Mapping
-    if (newUsername != null) {
-      final normalizedNewUsername = newUsername.toLowerCase();
+    // 4. Username mapping. Rewritten even when only the email changed, otherwise
+    // signing in by username keeps resolving to the old address.
+    final effectiveUsername = (newUsername ?? oldUsername)?.toLowerCase();
+    if (effectiveUsername != null && effectiveUsername.isNotEmpty) {
       await _storage.write(
-        key: _getUserKey(normalizedNewUsername, _keyUsernameToEmail),
+        key: _getUserKey(effectiveUsername, _keyUsernameToEmail),
         value: normalizedEmail,
       );
 
       // Cleanup old username mapping if username changed
       if (oldUsername != null &&
-          oldUsername.toLowerCase() != normalizedNewUsername) {
+          oldUsername.toLowerCase() != effectiveUsername) {
         await _storage.delete(
           key: _getUserKey(oldUsername.toLowerCase(), _keyUsernameToEmail),
         );
@@ -264,6 +270,35 @@ class AuthLocalDatasource {
 
   Future<void> deletePendingUserPassword(String userId) async {
     await _storage.delete(key: _getUserKey(userId, _keyPendingPassword));
+  }
+
+  Future<void> updateUserId(String email, String newUserId) async {
+    final normalizedEmail = email.toLowerCase();
+    await _storage.write(
+      key: _getUserKey(normalizedEmail, _keyUserId),
+      value: newUserId,
+    );
+  }
+
+  Future<void> deleteUserCredentials({
+    required String email,
+    String? username,
+  }) async {
+    final normalizedEmail = email.toLowerCase();
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyPasswordHash));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyPasswordSalt));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyRole));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyUserId));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyUserMetadata));
+    if (username != null && username.isNotEmpty) {
+      await _storage.delete(
+        key: _getUserKey(username.toLowerCase(), _keyUsernameToEmail),
+      );
+    }
+    final lastEmail = await _storage.read(key: _keyEmail);
+    if (lastEmail?.toLowerCase() == normalizedEmail) {
+      await _storage.delete(key: _keyEmail);
+    }
   }
 
   Future<LocalUser?> verifyCredentials(

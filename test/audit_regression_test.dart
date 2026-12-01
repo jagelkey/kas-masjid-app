@@ -10,6 +10,7 @@ import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
 import 'package:masjid_app/data/repositories/qurban_repository_impl.dart';
 import 'package:masjid_app/data/repositories/transaction_repository_impl.dart';
+import 'package:masjid_app/data/repositories/user_repository_impl.dart';
 import 'package:masjid_app/domain/entities/audit_log.dart';
 import 'package:masjid_app/domain/entities/qurban.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as domain;
@@ -329,6 +330,192 @@ void main() {
         isEmpty,
         reason: 'restarting the app must not re-seed deleted packages',
       );
+    });
+  });
+
+  group('UserRepository deleteUser checks', () {
+    late AppDatabase db;
+    late UserRepositoryImpl userRepo;
+
+    setUp(() {
+      db = AppDatabase(NativeDatabase.memory());
+      userRepo = UserRepositoryImpl(db, _NoopAuditLogRepository());
+    });
+
+    tearDown(() async => db.close());
+
+    test('user with existing audit logs CAN be deleted', () async {
+      final userId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          email: 'bendahara@masjid.test',
+          fullName: const Value('Bendahara Masjid'),
+          role: const Value('bendahara'),
+        ),
+      );
+
+      // Seed an audit log authored by this user
+      await db.into(db.auditLogs).insert(
+        AuditLogsCompanion.insert(
+          userId: 'bendahara@masjid.test',
+          action: 'LOGIN',
+          description: const Value('Logged in'),
+        ),
+      );
+
+      // Deleting user must succeed without throwing
+      await userRepo.deleteUser(userId);
+
+      final users = await db.select(db.users).get();
+      expect(users, isEmpty);
+
+      // Audit logs must remain intact as immutable history
+      final logs = await db.select(db.auditLogs).get();
+      expect(logs.length, 1); // The login log remains intact
+    });
+
+    test('user who is active PIC for an activity CANNOT be deleted', () async {
+      final userId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          email: 'ustadz@masjid.test',
+          fullName: const Value('Ustadz Fulan'),
+          role: const Value('sekretaris'),
+        ),
+      );
+
+      await db.into(db.activities).insert(
+        ActivitiesCompanion.insert(
+          title: 'Kajian Subuh',
+          type: 'Pengajian',
+          date: DateTime.now(),
+          picName: const Value('Ustadz Fulan'),
+        ),
+      );
+
+      expect(
+        () => userRepo.deleteUser(userId),
+        throwsA(isA<Exception>()),
+      );
+    });
+
+    test('user whose activity is pendingDelete CAN be deleted', () async {
+      final userId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          email: 'ustadz2@masjid.test',
+          fullName: const Value('Ustadz Ahmad'),
+          role: const Value('sekretaris'),
+        ),
+      );
+
+      await db.into(db.activities).insert(
+        ActivitiesCompanion.insert(
+          title: 'Kajian Lama',
+          type: 'Pengajian',
+          date: DateTime.now(),
+          picName: const Value('Ustadz Ahmad'),
+          syncStatus: const Value(domain.SyncStatus.pendingDelete),
+        ),
+      );
+
+      // Activity is soft-deleted, so deleting user must succeed
+      await userRepo.deleteUser(userId);
+      final users = await db.select(db.users).get();
+      expect(users, isEmpty);
+    });
+  });
+
+  group('Transaction date range boundary', () {
+    late AppDatabase db;
+    late TransactionRepositoryImpl txRepo;
+
+    setUp(() {
+      db = AppDatabase(NativeDatabase.memory());
+      txRepo = TransactionRepositoryImpl(db, _NoopAuditLogRepository());
+    });
+
+    tearDown(() async => db.close());
+
+    test('watchTransactions includes transaction occurring later on the end day', () async {
+      final targetDate = DateTime(2026, 9, 27, 15, 30); // 3:30 PM today
+      await db.into(db.transactions).insert(
+        TransactionsCompanion.insert(
+          type: domain.TransactionType.income,
+          amount: 50000,
+          category: 'Infaq',
+          date: targetDate,
+        ),
+      );
+
+      // Date range from picker: start 00:00:00 to end 00:00:00
+      final range = DateTimeRange(
+        start: DateTime(2026, 9, 27, 0, 0),
+        end: DateTime(2026, 9, 27, 0, 0),
+      );
+
+      final list = await txRepo.watchTransactions(dateRange: range).first;
+      expect(list.length, 1);
+      expect(list.single.amount, 50000);
+    });
+  });
+
+  group('AuthLocalDatasource credential cleanup', () {
+    const channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+    late Map<String, String> store;
+    late AuthLocalDatasource auth;
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      store = {};
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        final args = (call.arguments as Map?)?.cast<String, dynamic>() ?? {};
+        final key = args['key'] as String?;
+        switch (call.method) {
+          case 'write':
+            store[key!] = args['value'] as String;
+            return null;
+          case 'read':
+            return store[key];
+          case 'delete':
+            store.remove(key);
+            return null;
+          case 'readAll':
+            return Map<String, String>.from(store);
+          case 'deleteAll':
+            store.clear();
+            return null;
+          case 'containsKey':
+            return store.containsKey(key);
+        }
+        return null;
+      });
+      auth = AuthLocalDatasource();
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    test('deleteUserCredentials wipes offline credentials and clears last logged in pointer', () async {
+      await auth.saveCredentials(
+        email: 'charlie@masjid.test',
+        password: 'rahasia-charlie',
+        role: 'bendahara',
+        userId: 'charlie-uuid',
+        username: 'charlie99',
+        metadata: const {'full_name': 'Charlie'},
+      );
+
+      expect((await auth.getLastLoggedInUser())!.email, 'charlie@masjid.test');
+      expect(await auth.verifyCredentials('charlie99', 'rahasia-charlie'), isNotNull);
+
+      await auth.deleteUserCredentials(
+        email: 'charlie@masjid.test',
+        username: 'charlie99',
+      );
+
+      expect(await auth.getLastLoggedInUser(), isNull);
+      expect(await auth.verifyCredentials('charlie99', 'rahasia-charlie'), isNull);
     });
   });
 }

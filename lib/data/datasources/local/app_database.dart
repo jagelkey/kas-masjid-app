@@ -165,6 +165,16 @@ class AuditLogs extends Table {
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
 }
 
+/// Per-table "pulled up to here" watermarks for the sync engine.
+@DataClassName('SyncCursorEntity')
+class SyncCursors extends Table {
+  TextColumn get name => text()();
+  TextColumn get value => text()(); // ISO-8601 UTC, full server precision
+
+  @override
+  Set<Column> get primaryKey => {name};
+}
+
 @DriftDatabase(
   tables: [
     Transactions,
@@ -175,6 +185,7 @@ class AuditLogs extends Table {
     QurbanPackages,
     QurbanParticipants,
     QurbanPayments,
+    SyncCursors,
   ],
 )
 @singleton
@@ -195,7 +206,7 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   @override
   MigrationStrategy get migration {
@@ -374,6 +385,12 @@ class AppDatabase extends _$AppDatabase {
             debugPrint('Skipping audit_logs.remote_id unique index: $e');
           }
         }
+
+        if (from < 8) {
+          // Starts empty on purpose: the first sync after upgrading re-reads
+          // every table once, recovering rows the old cursor logic skipped.
+          await m.createTable(syncCursors);
+        }
       },
       beforeOpen: (details) async {
         await customStatement('PRAGMA foreign_keys = ON');
@@ -402,19 +419,20 @@ class AppDatabase extends _$AppDatabase {
     final count = row.read(countExp) ?? 0;
     if (count > 0) return;
 
+    // Seeded as "synced": the server seeds the same fixed ids and owns them.
     await batch((batch) {
       batch.insertAll(qurbanPackages, [
         QurbanPackagesCompanion.insert(
           remoteId: const Value('00000000-0000-4000-8000-000000250000'),
           name: 'Paket Qurban 250K',
           monthlyAmount: 250000,
-          syncStatus: const Value(domain_status.SyncStatus.pendingCreate),
+          syncStatus: const Value(domain_status.SyncStatus.synced),
         ),
         QurbanPackagesCompanion.insert(
           remoteId: const Value('00000000-0000-4000-8000-000000275000'),
           name: 'Paket Qurban 275K',
           monthlyAmount: 275000,
-          syncStatus: const Value(domain_status.SyncStatus.pendingCreate),
+          syncStatus: const Value(domain_status.SyncStatus.synced),
         ),
       ]);
     });
@@ -430,6 +448,7 @@ class AppDatabase extends _$AppDatabase {
       await delete(qurbanParticipants).go();
       await delete(qurbanPackages).go();
       await delete(auditLogs).go();
+      await delete(syncCursors).go();
     });
   }
 }

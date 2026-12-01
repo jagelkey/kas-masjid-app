@@ -39,6 +39,11 @@ class AdminUserResult {
 
   bool get isBackendUnavailable =>
       failureKind == AdminUserFailureKind.backendUnavailable;
+
+  /// The server never saw the request, so it is safe to queue it for later --
+  /// as opposed to the server refusing it, which retrying cannot fix.
+  bool get isDeferred =>
+      failureKind == AdminUserFailureKind.offline || isBackendUnavailable;
 }
 
 class AdminUserService {
@@ -137,11 +142,17 @@ class AdminUserService {
           kind: AdminUserFailureKind.backendUnavailable,
         );
       }
-      return AdminUserResult.failure('Admin user backend gagal dipanggil: $e');
+      final details = e.details;
+      final reason = details is Map ? details['error']?.toString() : null;
+      return AdminUserResult.failure(
+        reason ?? 'Admin user backend gagal dipanggil: $e',
+      );
     } catch (e) {
+      // Anything that isn't an HTTP response (DNS, timeout, no network).
       debugPrint('Admin user function failed: $e');
       return AdminUserResult.failure(
-        'Admin user backend belum tersedia atau gagal dipanggil: $e',
+        'Admin user backend tidak dapat dihubungi: $e',
+        kind: AdminUserFailureKind.offline,
       );
     }
   }

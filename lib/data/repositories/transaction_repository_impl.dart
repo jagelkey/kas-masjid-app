@@ -26,11 +26,25 @@ class TransactionRepositoryImpl implements TransactionRepository {
       );
 
     if (dateRange != null) {
+      final start = DateTime(
+        dateRange.start.year,
+        dateRange.start.month,
+        dateRange.start.day,
+        0,
+        0,
+        0,
+      );
+      final end = DateTime(
+        dateRange.end.year,
+        dateRange.end.month,
+        dateRange.end.day,
+        23,
+        59,
+        59,
+        999,
+      );
       query.where(
-        (t) => t.date.isBetweenValues(
-          dateRange.start.subtract(const Duration(seconds: 1)),
-          dateRange.end.add(const Duration(seconds: 1)),
-        ),
+        (t) => t.date.isBetweenValues(start, end),
       );
     }
 
@@ -66,6 +80,7 @@ class TransactionRepositoryImpl implements TransactionRepository {
 
   @override
   Future<void> addTransaction(domain.Transaction transaction) async {
+    _requireValidAmount(transaction.amount);
     // Wrapped in a transaction so the audit trail entry can never be lost
     // (or the write silently un-recorded) if the app is killed between the
     // two statements.
@@ -100,6 +115,7 @@ class TransactionRepositoryImpl implements TransactionRepository {
   @override
   Future<void> updateTransaction(domain.Transaction transaction) async {
     if (transaction.id == null) return;
+    _requireValidAmount(transaction.amount);
 
     // Check existing sync status and remoteId
     final existing = await (_db.select(
@@ -191,16 +207,18 @@ class TransactionRepositoryImpl implements TransactionRepository {
 
   @override
   Future<double> getTotalBalance() async {
-    // Cap at "now": the entry form no longer allows future dates, but this
+    // Cap at end of today: the entry form no longer allows future dates, but this
     // guards existing data (from before that fix, or synced from another
     // client) from inflating/deflating today's balance with money that
-    // technically hasn't moved yet.
+    // technically hasn't moved yet, while ensuring all of today's transactions
+    // are included.
     final now = DateTime.now();
+    final endOfToday = DateTime(now.year, now.month, now.day, 23, 59, 59, 999);
 
     final incomeQuery = _db.selectOnly(_db.transactions)
       ..addColumns([_db.transactions.amount.sum()])
       ..where(_db.transactions.type.equalsValue(domain.TransactionType.income))
-      ..where(_db.transactions.date.isSmallerOrEqualValue(now))
+      ..where(_db.transactions.date.isSmallerOrEqualValue(endOfToday))
       ..where(
         _db.transactions.syncStatus.isNotValue(
           domain.SyncStatus.pendingDelete.index,
@@ -210,7 +228,7 @@ class TransactionRepositoryImpl implements TransactionRepository {
     final expenseQuery = _db.selectOnly(_db.transactions)
       ..addColumns([_db.transactions.amount.sum()])
       ..where(_db.transactions.type.equalsValue(domain.TransactionType.expense))
-      ..where(_db.transactions.date.isSmallerOrEqualValue(now))
+      ..where(_db.transactions.date.isSmallerOrEqualValue(endOfToday))
       ..where(
         _db.transactions.syncStatus.isNotValue(
           domain.SyncStatus.pendingDelete.index,
@@ -231,13 +249,11 @@ class TransactionRepositoryImpl implements TransactionRepository {
   Future<double> getIncomeThisMonth() async {
     final now = DateTime.now();
     final startOfMonth = DateTime(now.year, now.month, 1);
-    // Upper bound is "now", not the end of the month: "this month's income
-    // so far" shouldn't include transactions dated later this month that
-    // haven't happened yet.
+    final endOfToday = DateTime(now.year, now.month, now.day, 23, 59, 59, 999);
 
     final query = _db.select(_db.transactions)
       ..where((t) => t.type.equalsValue(domain.TransactionType.income))
-      ..where((t) => t.date.isBetweenValues(startOfMonth, now))
+      ..where((t) => t.date.isBetweenValues(startOfMonth, endOfToday))
       ..where(
         (t) => t.syncStatus.isNotValue(domain.SyncStatus.pendingDelete.index),
       );
@@ -250,17 +266,23 @@ class TransactionRepositoryImpl implements TransactionRepository {
   Future<double> getExpenseThisMonth() async {
     final now = DateTime.now();
     final startOfMonth = DateTime(now.year, now.month, 1);
-    // Upper bound is "now", not the end of the month -- see getIncomeThisMonth.
+    final endOfToday = DateTime(now.year, now.month, now.day, 23, 59, 59, 999);
 
     final query = _db.select(_db.transactions)
       ..where((t) => t.type.equalsValue(domain.TransactionType.expense))
-      ..where((t) => t.date.isBetweenValues(startOfMonth, now))
+      ..where((t) => t.date.isBetweenValues(startOfMonth, endOfToday))
       ..where(
         (t) => t.syncStatus.isNotValue(domain.SyncStatus.pendingDelete.index),
       );
 
     final rows = await query.get();
     return rows.fold<double>(0.0, (sum, row) => sum + row.amount);
+  }
+
+  void _requireValidAmount(double amount) {
+    if (!amount.isFinite || amount <= 0) {
+      throw Exception('Nominal harus lebih dari 0');
+    }
   }
 
   // Mappers

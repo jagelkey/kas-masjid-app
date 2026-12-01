@@ -1,6 +1,8 @@
 import 'package:drift/drift.dart';
+import 'package:get_it/get_it.dart';
 import 'package:injectable/injectable.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
+import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as domain_status;
 import 'package:masjid_app/domain/entities/user.dart' as domain;
 import 'package:masjid_app/domain/repositories/user_repository.dart';
@@ -52,7 +54,9 @@ class UserRepositoryImpl implements UserRepository {
               username: Value(user.username),
               fullName: Value(user.fullName),
               role: Value(user.role),
-              syncStatus: Value(domain_status.SyncStatus.pendingCreate),
+              syncStatus: Value(
+                domain_status.SyncStatus.values[user.syncStatus],
+              ),
             ),
           );
 
@@ -74,17 +78,25 @@ class UserRepositoryImpl implements UserRepository {
     )..where((t) => t.id.equals(user.id!))).getSingleOrNull();
     if (existing == null) return;
 
-    // Preserve pendingCreate: a new user that hasn't been synced yet should
-    // remain pendingCreate even after an edit — otherwise the update would
-    // mark it as synced locally without ever pushing to the server.
-    final newSyncStatus =
-        existing.syncStatus == domain_status.SyncStatus.pendingCreate
-            ? domain_status.SyncStatus.pendingCreate
-            : domain_status.SyncStatus.pendingUpdate;
+    // `synced` means the server already accepted this exact change. Otherwise a
+    // user that was never uploaded stays pendingCreate -- flipping it to
+    // pendingUpdate would mean it is never created on the server.
+    final domain_status.SyncStatus newSyncStatus;
+    if (user.syncStatus == domain_status.SyncStatus.synced.index) {
+      newSyncStatus = domain_status.SyncStatus.synced;
+    } else if (existing.syncStatus ==
+        domain_status.SyncStatus.pendingCreate) {
+      newSyncStatus = domain_status.SyncStatus.pendingCreate;
+    } else {
+      newSyncStatus = domain_status.SyncStatus.pendingUpdate;
+    }
 
     await _db.transaction(() async {
       await (_db.update(_db.users)..where((t) => t.id.equals(user.id!))).write(
         UsersCompanion(
+          remoteId: user.remoteId == null
+              ? const Value.absent()
+              : Value(user.remoteId),
           email: Value(user.email),
           fullName: Value(user.fullName),
           username: Value(user.username),
@@ -110,43 +122,46 @@ class UserRepositoryImpl implements UserRepository {
     )..where((t) => t.id.equals(id))).getSingleOrNull();
     if (user == null) return;
 
-    // Validate relations before deleting
-    final relatedLogs = await (_db.select(
-      _db.auditLogs,
-    )..where((t) => t.userId.equals(user.remoteId ?? user.email))).get();
-
-    // picName is a free-text copy of the user's name, not a real foreign
-    // key, so this match is inherently best-effort. Guard against the
-    // specific bug where a null fullName silently matched against an
-    // empty-string picName -- which never matches a NULL picName column in
-    // SQL, so the check always passed vacuously for any user with no
-    // stored full name, without anyone intending that as a valid outcome.
+    // Validate relations before deleting.
+    // Audit logs are an append-only historical trail and must not block account deletion.
+    // Active activities where this user is the PIC do block deletion to preserve operational integrity.
     final trimmedFullName = user.fullName?.trim();
     final relatedActivities = (trimmedFullName == null || trimmedFullName.isEmpty)
         ? const <ActivityEntity>[]
-        : await (_db.select(
-            _db.activities,
-          )..where((t) => t.picName.equals(trimmedFullName))).get();
+        : await (_db.select(_db.activities)
+              ..where(
+                (t) =>
+                    t.picName.equals(trimmedFullName) &
+                    t.syncStatus.isNotValue(
+                      domain_status.SyncStatus.pendingDelete.index,
+                    ),
+              ))
+            .get();
 
-    if (relatedLogs.isNotEmpty || relatedActivities.isNotEmpty) {
+    if (relatedActivities.isNotEmpty) {
       throw Exception(
-        'Tidak dapat menghapus user karena masih memiliki riwayat aktivitas atau transaksi.',
+        'Tidak dapat menghapus user karena masih ditugaskan sebagai PIC pada kegiatan aktif.',
       );
     }
+
+    // An account that never reached the server has nothing to delete there.
+    final localOnly =
+        user.remoteId == null ||
+        user.syncStatus == domain_status.SyncStatus.pendingCreate;
 
     // Wrapped in a transaction so the audit trail entry can never be lost
     // (or the delete silently un-recorded) if the app is killed between the
     // two statements.
     await _db.transaction(() async {
-      if (user.remoteId != null) {
+      if (localOnly) {
+        await (_db.delete(_db.users)..where((t) => t.id.equals(id))).go();
+      } else {
         await (_db.update(_db.users)..where((t) => t.id.equals(id))).write(
           UsersCompanion(
             syncStatus: Value(domain_status.SyncStatus.pendingDelete),
             updatedAt: Value(DateTime.now()),
           ),
         );
-      } else {
-        await (_db.delete(_db.users)..where((t) => t.id.equals(id))).go();
       }
 
       await _auditLogRepository.logActivity(
@@ -156,42 +171,116 @@ class UserRepositoryImpl implements UserRepository {
         description: 'Deleted User: ${user.fullName}',
       );
     });
+
+    // Revoke the offline login on this device right away, not at the next sync.
+    if (GetIt.I.isRegistered<AuthLocalDatasource>()) {
+      final credentials = GetIt.I<AuthLocalDatasource>();
+      await credentials.deleteUserCredentials(
+        email: user.email,
+        username: user.username,
+      );
+      if (localOnly && user.remoteId != null) {
+        await credentials.deletePendingUserPassword(user.remoteId!);
+      }
+    }
+  }
+
+  @override
+  Future<void> cacheRemoteUser(domain.UserEntity user) async {
+    await _db.transaction(() async {
+      final username = user.username?.trim().toLowerCase();
+      var existing = user.remoteId == null
+          ? null
+          : await _firstWhere((t) => t.remoteId.equals(user.remoteId!));
+      existing ??= await _firstWhere(
+        (t) => t.email.lower().equals(user.email.toLowerCase()),
+      );
+      if (existing == null && username != null && username.isNotEmpty) {
+        existing = await _firstWhere(
+          (t) => t.username.lower().equals(username),
+        );
+      }
+
+      if (existing == null) {
+        await _db
+            .into(_db.users)
+            .insert(
+              UsersCompanion(
+                remoteId: Value(user.remoteId),
+                email: Value(user.email),
+                username: Value(user.username),
+                fullName: Value(user.fullName),
+                role: Value(user.role),
+                syncStatus: const Value(domain_status.SyncStatus.synced),
+              ),
+            );
+        return;
+      }
+
+      if (existing.syncStatus == domain_status.SyncStatus.pendingDelete) return;
+
+      // An offline edit that hasn't been uploaded keeps its fields; only the
+      // server-owned id and role are refreshed.
+      final keepLocalEdit =
+          existing.syncStatus == domain_status.SyncStatus.pendingUpdate;
+      final id = existing.id;
+      await (_db.update(_db.users)..where((t) => t.id.equals(id))).write(
+        UsersCompanion(
+          remoteId: Value(user.remoteId),
+          role: Value(user.role),
+          email: keepLocalEdit ? const Value.absent() : Value(user.email),
+          username: keepLocalEdit || user.username == null
+              ? const Value.absent()
+              : Value(user.username),
+          fullName: keepLocalEdit || user.fullName == null
+              ? const Value.absent()
+              : Value(user.fullName),
+          syncStatus: keepLocalEdit
+              ? const Value.absent()
+              : const Value(domain_status.SyncStatus.synced),
+        ),
+      );
+    });
+  }
+
+  Future<UserEntity?> _firstWhere(
+    Expression<bool> Function($UsersTable t) filter,
+  ) {
+    return (_db.select(_db.users)
+          ..where(filter)
+          ..limit(1))
+        .getSingleOrNull();
   }
 
   @override
   Future<domain.UserEntity?> getUserByRemoteId(String remoteId) async {
-    final row = await (_db.select(
-      _db.users,
-    )..where((t) => t.remoteId.equals(remoteId))).getSingleOrNull();
+    final row = await _firstWhere((t) => t.remoteId.equals(remoteId));
     if (row == null) return null;
     return _mapToDomain(row);
   }
 
   @override
   Future<domain.UserEntity?> getUserByUsername(String username) async {
-    final normalized = username.toLowerCase();
-    final row = await (_db.select(
-      _db.users,
-    )..where((t) => t.username.equals(normalized))).getSingleOrNull();
+    final normalized = username.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    final row = await _firstWhere(
+      (t) => t.username.lower().equals(normalized),
+    );
     if (row == null) return null;
     return _mapToDomain(row);
   }
 
   @override
   Future<domain.UserEntity?> getUserByEmail(String email) async {
-    final normalized = email.toLowerCase();
-    final row = await (_db.select(
-      _db.users,
-    )..where((t) => t.email.equals(normalized))).getSingleOrNull();
+    final normalized = email.trim().toLowerCase();
+    final row = await _firstWhere((t) => t.email.lower().equals(normalized));
     if (row == null) return null;
     return _mapToDomain(row);
   }
 
   @override
   Future<domain.UserEntity?> getUserById(int id) async {
-    final row = await (_db.select(
-      _db.users,
-    )..where((t) => t.id.equals(id))).getSingleOrNull();
+    final row = await _firstWhere((t) => t.id.equals(id));
     if (row == null) return null;
     return _mapToDomain(row);
   }

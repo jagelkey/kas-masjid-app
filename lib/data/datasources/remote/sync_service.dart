@@ -28,140 +28,35 @@ class SyncResult {
       SyncResult(isSuccess: false, errors: errors);
 }
 
+/// What happened to a local row while its push request was in flight.
+enum _Settle { unchanged, changed, gone }
+
 @lazySingleton
 class SyncService {
-  // --- Audit Logs Sync ---
+  static const alreadyRunningMessage = 'Sync already in progress';
 
-  Future<List<String>> _pushAuditLogs() async {
-    final errors = <String>[];
-    final pending =
-        await (_db.select(_db.auditLogs)..where(
-              (t) => t.syncStatus.equals(domain.SyncStatus.pendingCreate.index),
-            ))
-            .get();
+  static const _pageSize = 500;
+  static const _chunkSize = 50;
 
-    for (final log in pending) {
-      try {
-        // Generate and persist the remote id BEFORE the insert so a retry after
-        // a lost response re-sends the same id (upsert => no duplicate log).
-        final remoteId = log.remoteId ?? const Uuid().v4();
-        if (log.remoteId == null) {
-          await (_db.update(_db.auditLogs)..where((r) => r.id.equals(log.id)))
-              .write(AuditLogsCompanion(remoteId: Value(remoteId)));
-        }
+  /// Each incremental pull re-reads this much history before its watermark.
+  /// `updated_at` is stamped when a server transaction STARTS, so a slow write
+  /// can commit after a faster, later-stamped one has already been pulled.
+  /// Merging is idempotent, so re-reading a few rows is free insurance.
+  static const _cursorOverlap = Duration(minutes: 5);
 
-        final data = {
-          'id': remoteId,
-          'user_id': log.userId,
-          'action': log.action,
-          'table_name': log.targetTable,
-          'record_id': log.recordId,
-          'description': log.description,
-          'created_at': log.createdAt.toIso8601String(),
-          // created_by is deliberately NOT sent: the server stamps it from
-          // auth.uid() (unforgeable), which is the column auditors can trust.
-          // user_id above is only the app's best guess at the actor and can be
-          // anything the client wrote locally.
-        };
-
-        // No .select() back: audit_logs SELECT is restricted to admin/ketua, so
-        // reading the row after insert threw for every other role and left
-        // their logs stuck pendingCreate forever. upsert(ignoreDuplicates) needs
-        // no read and is idempotent on the client-supplied id.
-        await _supabase!
-            .from('audit_logs')
-            .upsert(data, ignoreDuplicates: true);
-
-        await (_db.update(
-          _db.auditLogs,
-        )..where((r) => r.id.equals(log.id))).write(
-          AuditLogsCompanion(
-            syncStatus: Value(domain.SyncStatus.synced),
-          ),
-        );
-      } catch (e) {
-        final msg = 'Gagal sync audit log ${log.id}: $e';
-        debugPrint(msg);
-        errors.add(msg);
-      }
-    }
-    return errors;
-  }
-
-  Future<List<String>> _pullAuditLogs() async {
-    final errors = <String>[];
-    const pageSize = 500;
-    try {
-      // Cursor-based on created_at (audit logs are append-only, never
-      // updated) instead of a flat "last 100": a device that syncs
-      // infrequently, or a mosque with >100 log entries between syncs,
-      // used to permanently miss anything older than the 100 most recent
-      // rows at pull time. Only remoteId-tagged rows count toward the
-      // cursor -- a not-yet-pushed local entry's timestamp doesn't tell us
-      // what's already been pulled from the server.
-      final cursorRow =
-          await (_db.selectOnly(_db.auditLogs)
-                ..addColumns([_db.auditLogs.createdAt.max()])
-                ..where(
-                  _db.auditLogs.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.auditLogs.createdAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('audit_logs').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'created_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('created_at', ascending: true)
-            .limit(pageSize);
-
-        for (final remote in response) {
-          final remoteId = remote['id'] as String;
-          final localRows = await (_db.select(
-            _db.auditLogs,
-          )..where((t) => t.remoteId.equals(remoteId))).get();
-          final local = localRows.isEmpty ? null : localRows.first;
-
-          if (local == null) {
-            await _db
-                .into(_db.auditLogs)
-                .insert(
-                  AuditLogsCompanion(
-                    remoteId: Value(remoteId),
-                    userId: Value(remote['user_id'] ?? ''),
-                    action: Value(remote['action'] ?? ''),
-                    targetTable: Value(remote['table_name']),
-                    recordId: Value(remote['record_id']),
-                    description: Value(remote['description']),
-                    createdAt: Value(DateTime.parse(remote['created_at'])),
-                    syncStatus: Value(domain.SyncStatus.synced),
-                  ),
-                );
-          }
-        }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['created_at'] as String);
-      }
-    } catch (e) {
-      final msg = 'Gagal pull audit logs: $e';
-      debugPrint(msg);
-      errors.add(msg);
-    }
-    return errors;
-  }
+  /// Default packages seeded on every install with fixed server ids.
+  static const _seededPackageIds = {
+    '00000000-0000-4000-8000-000000250000',
+    '00000000-0000-4000-8000-000000275000',
+  };
 
   final AppDatabase _db;
   late final SupabaseClient? _supabase;
   late final AdminUserService _adminUserService;
+  final bool _requireEnvConfig;
+  final AuthLocalDatasource? _injectedAuthLocalDatasource;
   StreamSubscription? _connectivitySubscription;
+  StreamSubscription? _authSubscription;
 
   bool _isSyncing = false;
   final StreamController<bool> _isSyncingController =
@@ -172,27 +67,47 @@ class SyncService {
       StreamController<SyncResult>.broadcast();
   Stream<SyncResult> get onSyncResult => _syncResultController.stream;
 
-  SyncService(this._db) {
+  SyncService(this._db)
+    : _requireEnvConfig = true,
+      _injectedAuthLocalDatasource = null {
     try {
-      _supabase = Supabase.instance.client;
-      _adminUserService = AdminUserService(_supabase);
-
-      // Only listen to connectivity if Supabase is initialized
-      if (_supabase != null) {
-        _initConnectivityListener();
-      }
+      final client = Supabase.instance.client;
+      _supabase = client;
+      _adminUserService = AdminUserService(client);
+      _initConnectivityListener();
+      _initAuthListener(client);
     } catch (_) {
       _supabase = null;
       _adminUserService = const AdminUserService(null);
     }
   }
 
+  /// Runs the sync engine against an explicit client, without platform
+  /// listeners or the compile-time configuration gate.
+  @visibleForTesting
+  SyncService.withClient(
+    this._db,
+    SupabaseClient client, {
+    AuthLocalDatasource? authLocalDatasource,
+  }) : _requireEnvConfig = false,
+       _injectedAuthLocalDatasource = authLocalDatasource {
+    _supabase = client;
+    _adminUserService = AdminUserService(client);
+  }
+
+  AuthLocalDatasource? get _authLocalDatasource =>
+      _injectedAuthLocalDatasource ??
+      (GetIt.I.isRegistered<AuthLocalDatasource>()
+          ? GetIt.I<AuthLocalDatasource>()
+          : null);
+
   void _initConnectivityListener() {
     _connectivitySubscription = Connectivity().onConnectivityChanged.listen((
       List<ConnectivityResult> results,
     ) {
       if (results.contains(ConnectivityResult.mobile) ||
-          results.contains(ConnectivityResult.wifi)) {
+          results.contains(ConnectivityResult.wifi) ||
+          results.contains(ConnectivityResult.ethernet)) {
         debugPrint('Connectivity restored. Triggering sync...');
         syncData();
       } else if (results.contains(ConnectivityResult.none)) {
@@ -201,41 +116,42 @@ class SyncService {
     });
   }
 
+  // Without this, a fresh login showed an empty app until the user found the
+  // sync button: the startup sync had already run (and failed) while signed out.
+  void _initAuthListener(SupabaseClient client) {
+    _authSubscription = client.auth.onAuthStateChange.listen((data) {
+      if (data.event == AuthChangeEvent.signedIn) syncData();
+    }, onError: (Object e) => debugPrint('Auth stream error: $e'));
+  }
+
   void dispose() {
     _connectivitySubscription?.cancel();
+    _authSubscription?.cancel();
     _isSyncingController.close();
     _syncResultController.close();
   }
 
-  // Soft-delete payload. We UPDATE deleted_at instead of hard-DELETEing so the
-  // removal reaches other devices on their next pull -- a hard DELETE was
-  // invisible to pulls (they only insert/update), leaving already-synced
-  // devices holding the row forever with permanently wrong balances/totals.
-  // handle_updated_at() bumps updated_at on this UPDATE, so the pull cursor
-  // observes the tombstone.
-  Map<String, dynamic> _deletedAtPayload() => {
-    'deleted_at': DateTime.now().toUtc().toIso8601String(),
-  };
-
   Future<SyncResult> syncData() async {
     if (_isSyncing) {
-      return SyncResult.failure(['Sync already in progress']);
+      return SyncResult.failure([alreadyRunningMessage]);
     }
 
     // Check if Supabase is initialized properly
-    if (!Env.hasValidConfig) {
-      return SyncResult.failure(['Sync disabled (Supabase not configured)']);
+    if (_requireEnvConfig && !Env.hasValidConfig) {
+      return SyncResult.failure([
+        'Sinkronisasi nonaktif: server belum dikonfigurasi',
+      ]);
     }
 
     try {
       if (_supabase == null || _supabase.auth.currentSession == null) {
         return SyncResult.failure([
-          'Not authenticated for sync (Offline Mode)',
+          'Belum login online, data masih tersimpan di perangkat (mode offline)',
         ]);
       }
     } catch (_) {
       // Supabase probably not initialized
-      return SyncResult.failure(['Sync disabled (Offline Mode)']);
+      return SyncResult.failure(['Sinkronisasi nonaktif (mode offline)']);
     }
 
     // Set _isSyncing INSIDE the try block so pre-check exceptions above
@@ -244,42 +160,36 @@ class SyncService {
     _isSyncingController.add(true);
     final allErrors = <String>[];
 
+    Future<void> run(
+      String section,
+      List<Future<List<String>> Function()> steps,
+    ) async {
+      for (final step in steps) {
+        try {
+          allErrors.addAll(await step());
+        } catch (e) {
+          allErrors.add('Sync System Error ($section): $e');
+        }
+      }
+    }
+
     try {
-      // Core Data
-      try {
-        allErrors.addAll(await _pushTransactions());
-        allErrors.addAll(await _pullTransactions());
-        allErrors.addAll(await _pushQurbanPackages());
-        allErrors.addAll(await _pullQurbanPackages());
-        allErrors.addAll(await _pushQurbanParticipants());
-        allErrors.addAll(await _pullQurbanParticipants());
-        allErrors.addAll(await _pushQurbanPayments());
-        allErrors.addAll(await _pullQurbanPayments());
-        allErrors.addAll(await _pushActivities());
-        allErrors.addAll(await _pullActivities());
-        allErrors.addAll(await _pushMosqueProfile());
-        allErrors.addAll(await _pullMosqueProfile());
-      } catch (e) {
-        allErrors.add('Sync System Error (Core): $e');
-      }
-
-      // Users Sync (Push & Pull)
-      try {
-        allErrors.addAll(await _pushUsers());
-        allErrors.addAll(await _pullUsers());
-      } catch (e) {
-        allErrors.add('Sync System Error (Users): $e');
-      }
-
-      // Audit Logs
-      try {
-        allErrors.addAll(await _pushAuditLogs());
-        allErrors.addAll(await _pullAuditLogs());
-      } catch (e) {
-        allErrors.add('Sync System Error (AuditLogs): $e');
-      }
-    } catch (e) {
-      allErrors.add('Critical Sync Error: $e');
+      await run('Transactions', [_pushTransactions, _pullTransactions]);
+      // Participant DELETES go after the payment push: a participant is only
+      // deletable once the server has also seen their payments being removed.
+      await run('Qurban', [
+        _pushQurbanPackages,
+        _pullQurbanPackages,
+        _pushQurbanParticipants,
+        _pullQurbanParticipants,
+        _pushQurbanPayments,
+        _pullQurbanPayments,
+        _pushQurbanParticipantDeletes,
+      ]);
+      await run('Activities', [_pushActivities, _pullActivities]);
+      await run('Profile', [_pushMosqueProfile, _pullMosqueProfile]);
+      await run('Users', [_pushUsers, _pullUsers]);
+      await run('AuditLogs', [_pushAuditLogs, _pullAuditLogs]);
     } finally {
       _isSyncing = false;
       _isSyncingController.add(false);
@@ -290,6 +200,155 @@ class SyncService {
         : SyncResult.failure(allErrors);
     _syncResultController.add(result);
     return result;
+  }
+
+  // --- Shared helpers ---
+
+  // Drift hands back LOCAL DateTimes, and a local toIso8601String() carries no
+  // offset -- Postgres then reads it as UTC, shifting every date by the
+  // device's UTC offset. Everything sent to the server must go through this.
+  String _iso(DateTime value) => value.toUtc().toIso8601String();
+
+  DateTime? _parseDate(Object? value) =>
+      DateTime.tryParse(value?.toString() ?? '');
+
+  bool _isNewer(DateTime? local, DateTime? remote) =>
+      remote != null && (local == null || remote.isAfter(local));
+
+  void _report(List<String> errors, String message) {
+    debugPrint(message);
+    errors.add(message);
+  }
+
+  // Soft-delete payload. We UPDATE deleted_at instead of hard-DELETEing so the
+  // removal reaches other devices on their next pull -- a hard DELETE was
+  // invisible to pulls (they only insert/update), leaving already-synced
+  // devices holding the row forever with permanently wrong balances/totals.
+  // handle_updated_at() bumps updated_at on this UPDATE, so the pull cursor
+  // observes the tombstone.
+  Map<String, dynamic> _deletedAtPayload() => {
+    'deleted_at': _iso(DateTime.now()),
+  };
+
+  Future<void> _softDelete(String table, String remoteId) async {
+    final updated = await _supabase!
+        .from(table)
+        .update(_deletedAtPayload())
+        .eq('id', remoteId)
+        .select('id');
+    if (updated.isNotEmpty) return;
+    // RLS refuses an UPDATE by silently matching zero rows. Dropping the local
+    // copy then would leave the row alive on every other device.
+    final stillThere = await _supabase
+        .from(table)
+        .select('id')
+        .eq('id', remoteId)
+        .isFilter('deleted_at', null)
+        .limit(1);
+    if (stillThere.isNotEmpty) {
+      throw Exception(
+        'Server menolak penghapusan. Periksa hak akses (role) akun ini.',
+      );
+    }
+  }
+
+  /// Applies the result of a push only if nobody edited the row while the
+  /// request was in flight. Blindly writing `synced` here used to discard such
+  /// an edit: it was never pushed, and the next pull overwrote it.
+  Future<_Settle> _settle<D extends DataClass>(
+    Selectable<D> row,
+    D snapshot, {
+    required Future<void> Function() onUnchanged,
+    required Future<void> Function(D current) onChanged,
+  }) {
+    return _db.transaction(() async {
+      final current = await row.getSingleOrNull();
+      if (current == null) return _Settle.gone;
+      if (current.toJsonString() == snapshot.toJsonString()) {
+        await onUnchanged();
+        return _Settle.unchanged;
+      }
+      await onChanged(current);
+      return _Settle.changed;
+    });
+  }
+
+  // The row now exists on the server, so a still-"pendingCreate" local edit is
+  // really an update from here on.
+  domain.SyncStatus _stillPending(domain.SyncStatus status) =>
+      status == domain.SyncStatus.pendingCreate
+      ? domain.SyncStatus.pendingUpdate
+      : status;
+
+  Future<DateTime?> _readCursor(String name) async {
+    final row = await (_db.select(
+      _db.syncCursors,
+    )..where((t) => t.name.equals(name))).getSingleOrNull();
+    return _parseDate(row?.value);
+  }
+
+  Future<void> _writeCursor(String name, DateTime value) {
+    return _db
+        .into(_db.syncCursors)
+        .insertOnConflictUpdate(
+          SyncCursorsCompanion.insert(name: name, value: _iso(value)),
+        );
+  }
+
+  /// Fetches every row of [table] changed since the last successful pull.
+  ///
+  /// The watermark is stored separately from the data and advances ONLY from
+  /// rows read off the server. Deriving it from local rows let a row this
+  /// device had just pushed (stamped "now") jump the watermark past changes
+  /// other devices had made earlier, which were then never downloaded.
+  ///
+  /// [apply] returns false when a row can't be merged yet (e.g. its parent
+  /// hasn't arrived); the watermark is then held back so it is retried.
+  Future<void> _pullChanges(
+    String table, {
+    String cursorColumn = 'updated_at',
+    required Future<bool> Function(Map<String, dynamic> row) apply,
+  }) async {
+    final since = await _readCursor(table);
+    DateTime? newest;
+    DateTime? oldestSkipped;
+    String? lastStamp;
+    String? lastId;
+
+    while (true) {
+      var query = _supabase!.from(table).select();
+      if (since != null) {
+        query = query.gte(cursorColumn, _iso(since.subtract(_cursorOverlap)));
+      }
+      if (lastStamp != null) {
+        // Keyset pagination on (stamp, id): a bulk write gives many rows the
+        // same timestamp, and "stamp > last" would skip the rest of that group.
+        query = query.or(
+          '$cursorColumn.gt."$lastStamp",'
+          'and($cursorColumn.eq."$lastStamp",id.gt."$lastId")',
+        );
+      }
+      final rows = await query
+          .order(cursorColumn, ascending: true)
+          .order('id', ascending: true)
+          .limit(_pageSize);
+
+      for (final row in rows) {
+        final stamp = _parseDate(row[cursorColumn]);
+        final applied = await apply(row);
+        if (stamp == null) continue;
+        if (!applied) oldestSkipped ??= stamp;
+        if (newest == null || stamp.isAfter(newest)) newest = stamp;
+      }
+
+      if (rows.length < _pageSize) break;
+      lastStamp = rows.last[cursorColumn]?.toString();
+      lastId = rows.last['id']?.toString();
+      if (lastStamp == null) break;
+    }
+
+    final watermark = oldestSkipped ?? newest;
+    if (watermark != null) await _writeCursor(table, watermark);
   }
 
   // --- Transactions Sync ---
@@ -304,330 +363,181 @@ class SyncService {
 
     for (final t in pending) {
       try {
-        if (t.syncStatus == domain.SyncStatus.pendingCreate) {
-          List<String> uploadedUrls = [];
-          bool hasUploadError = false;
-
-          // Upload all local images
-          for (final path in t.proofPaths) {
-            try {
-              final url = await _uploadFile(path, 'proofs');
-              if (url != null) {
-                uploadedUrls.add(url);
-              } else {
-                // _uploadFile returns null (no exception) when the local
-                // proof file is missing. Treat this the same as a thrown
-                // error so the transaction stays pending and keeps this
-                // path queued for retry, instead of silently being marked
-                // "synced" with the proof quietly dropped.
-                debugPrint(
-                  'Warning: Skipping upload for $path (Returned null)',
-                );
-                hasUploadError = true;
-              }
-            } catch (e) {
-              debugPrint('Error uploading proof $path: $e');
-              hasUploadError = true;
-              // If it's a network error, we might want to stop to retry later.
-              // But if the file is missing/inaccessible, we should continue.
-              // For now, we'll mark that an error happened but let the loop continue.
-            }
-          }
-
-          // If there was a network-like error during upload, we might want to skip this transaction
-          // for now to retry later properly with all images.
-          // But if we want the data to at least reflect on server, we proceed.
-
-          final mergedUrls = {...t.proofUrls, ...uploadedUrls}.toList();
-
-          // Safety: generate remoteId if for some reason it's null (migration case)
-          final syncRemoteId = t.remoteId ?? const Uuid().v4();
-          if (t.remoteId == null) {
-            await (_db.update(_db.transactions)
-                  ..where((r) => r.id.equals(t.id)))
-                .write(TransactionsCompanion(remoteId: Value(syncRemoteId)));
-          }
-
-          final data = {
-            'id': syncRemoteId, // Use client-generated UUID for idempotency
-            'type': t.type == domain.TransactionType.income
-                ? 'income'
-                : 'expense',
-            'amount': t.amount,
-            'category': t.category,
-            'description': t.description,
-            'transaction_date': t.date.toIso8601String(),
-            'proof_url': mergedUrls.isEmpty ? null : mergedUrls,
-            'source': t.source,
-            'source_ref': t.sourceRef,
-          };
-
-          // upsert(), not insert(): the row's UUID is generated and persisted
-          // locally BEFORE this call, so if the server commits but the response
-          // is lost (mobile network drop, app killed), the row stays
-          // pendingCreate with a remoteId the server already knows. A plain
-          // insert() would then fail forever with 23505 duplicate key on every
-          // subsequent sync, leaving a transaction that exists on the server
-          // but is permanently stuck "unsynced" on the device. Re-upserting the
-          // same id with the same values is a no-op, which is what idempotency
-          // means here.
-          final response = await _supabase!
-              .from('transactions')
-              .upsert(data)
-              .select()
-              .single();
-
-          await (_db.update(
-            _db.transactions,
-          )..where((r) => r.id.equals(t.id))).write(
-            TransactionsCompanion(
-              remoteId: Value(response['id']),
-              syncStatus: Value(
-                hasUploadError
-                    ? domain.SyncStatus.pendingUpdate
-                    : domain.SyncStatus.synced,
-              ),
-              proofUrls: Value(mergedUrls),
-              proofPaths: Value(
-                hasUploadError
-                    ? t.proofPaths
-                          .where(
-                            (p) => !uploadedUrls.any(
-                              (u) => u.contains(p.split('/').last),
-                            ),
-                          )
-                          .toList()
-                    : [],
-              ),
-              updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-            ),
-          );
-        } else if (t.syncStatus == domain.SyncStatus.pendingUpdate &&
-            t.remoteId != null) {
-          final uploadedUrls = <String>[];
-          bool hasUploadError = false;
-
-          for (final path in t.proofPaths) {
-            try {
-              final url = await _uploadFile(path, 'proofs');
-              if (url != null) {
-                uploadedUrls.add(url);
-              } else {
-                debugPrint(
-                  'Warning: Skipping upload (update) for $path (Returned null)',
-                );
-                hasUploadError = true;
-              }
-            } catch (e) {
-              debugPrint('Error uploading (update) proof $path: $e');
-              hasUploadError = true;
-            }
-          }
-
-          final mergedUrls = {...t.proofUrls, ...uploadedUrls}.toList();
-          final response = await _supabase!
-              .from('transactions')
-              .update({
-                'type': t.type == domain.TransactionType.income
-                    ? 'income'
-                    : 'expense',
-                'amount': t.amount,
-                'category': t.category,
-                'description': t.description,
-                'transaction_date': t.date.toIso8601String(),
-                'proof_url': mergedUrls.isEmpty ? null : mergedUrls,
-                'source': t.source,
-                'source_ref': t.sourceRef,
-              })
-              .eq('id', t.remoteId!)
-              .select()
-              .single();
-
-          await (_db.update(
-            _db.transactions,
-          )..where((r) => r.id.equals(t.id))).write(
-            TransactionsCompanion(
-              syncStatus: Value(
-                hasUploadError
-                    ? domain.SyncStatus.pendingUpdate
-                    : domain.SyncStatus.synced,
-              ),
-              proofUrls: Value(mergedUrls),
-              proofPaths: Value(
-                hasUploadError
-                    ? t.proofPaths
-                          .where(
-                            (p) => !uploadedUrls.any(
-                              (u) => u.contains(p.split('/').last),
-                            ),
-                          )
-                          .toList()
-                    : [],
-              ),
-              updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-            ),
-          );
-        } else if (t.syncStatus == domain.SyncStatus.pendingDelete) {
-          if (t.remoteId != null) {
-            // Has remote record: soft-delete on server so other devices see the tombstone.
-            await _supabase!
-                .from('transactions')
-                .update(_deletedAtPayload())
-                .eq('id', t.remoteId!);
-          }
-          // Whether remote exists or not, remove the local row.
-          // A pendingDelete with no remoteId was created and deleted offline —
+        if (t.syncStatus == domain.SyncStatus.pendingDelete) {
+          // A pendingDelete with no remoteId was created and deleted offline --
           // there's nothing to sync, just clean up locally.
+          if (t.remoteId != null) {
+            await _softDelete('transactions', t.remoteId!);
+          }
           await (_db.delete(
             _db.transactions,
           )..where((r) => r.id.equals(t.id))).go();
+          continue;
+        }
+
+        final uploadedUrls = <String>[];
+        final failedPaths = <String>[];
+        for (final path in t.proofPaths) {
+          try {
+            final url = await _uploadFile(path, 'proofs');
+            if (url != null) {
+              uploadedUrls.add(url);
+            } else {
+              // _uploadFile returns null (no exception) when the local proof
+              // file is missing. Keep it queued instead of silently marking
+              // the transaction synced with the proof dropped.
+              failedPaths.add(path);
+            }
+          } catch (e) {
+            debugPrint('Error uploading proof $path: $e');
+            failedPaths.add(path);
+          }
+        }
+        final mergedUrls = {...t.proofUrls, ...uploadedUrls}.toList();
+
+        // The id is generated and persisted BEFORE the request, so a retry
+        // after a lost response upserts the same row instead of duplicating it.
+        final remoteId = t.remoteId ?? const Uuid().v4();
+        if (t.remoteId == null) {
+          await (_db.update(_db.transactions)..where((r) => r.id.equals(t.id)))
+              .write(TransactionsCompanion(remoteId: Value(remoteId)));
+        }
+        final snapshot = t.copyWith(remoteId: Value(remoteId));
+
+        final response = await _supabase!
+            .from('transactions')
+            .upsert({
+              'id': remoteId,
+              'type': t.type == domain.TransactionType.income
+                  ? 'income'
+                  : 'expense',
+              'amount': t.amount,
+              'category': t.category,
+              'description': t.description,
+              'transaction_date': _iso(t.date),
+              'proof_url': mergedUrls.isEmpty ? null : mergedUrls,
+              'source': t.source,
+              'source_ref': t.sourceRef,
+            })
+            .select()
+            .single();
+
+        final byId = _db.select(_db.transactions)
+          ..where((r) => r.id.equals(t.id));
+        Future<void> write(TransactionsCompanion companion) => (_db.update(
+          _db.transactions,
+        )..where((r) => r.id.equals(t.id))).write(companion);
+
+        final outcome = await _settle(
+          byId,
+          snapshot,
+          onUnchanged: () => write(
+            TransactionsCompanion(
+              syncStatus: Value(
+                failedPaths.isEmpty
+                    ? domain.SyncStatus.synced
+                    : domain.SyncStatus.pendingUpdate,
+              ),
+              proofUrls: Value(mergedUrls),
+              proofPaths: Value(failedPaths),
+              updatedAt: Value(_parseDate(response['updated_at'])),
+            ),
+          ),
+          onChanged: (current) => write(
+            TransactionsCompanion(
+              syncStatus: Value(_stillPending(current.syncStatus)),
+            ),
+          ),
+        );
+        if (outcome == _Settle.gone) {
+          await _softDelete('transactions', remoteId);
+        } else if (failedPaths.isNotEmpty) {
+          _report(
+            errors,
+            'Transaksi ${t.category} tersinkron, tetapi ${failedPaths.length} '
+            'foto bukti gagal diunggah dan akan dicoba lagi',
+          );
         }
       } catch (e) {
-        final msg = 'Gagal sync transaksi ${t.category}: $e';
-        debugPrint(msg);
-        errors.add(msg);
+        _report(errors, 'Gagal sync transaksi ${t.category}: $e');
       }
     }
     return errors;
   }
 
+  List<String> _parseProofUrls(Object? raw) {
+    if (raw is List) return raw.map((e) => e.toString()).toList();
+    if (raw is! String || raw.isEmpty) return [];
+    if (!raw.startsWith('[')) return [raw];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) return decoded.map((e) => e.toString()).toList();
+    } catch (_) {}
+    return [];
+  }
+
   Future<List<String>> _pullTransactions() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      // Cursor on updated_at instead of an unconditional full-table fetch:
-      // avoids re-downloading years of transactions on every single sync.
-      // Merge logic below is unchanged and already idempotent, so this is
-      // purely a "fetch less" optimization, not a behavior change.
-      final cursorRow =
-          await (_db.selectOnly(_db.transactions)
-                ..addColumns([_db.transactions.updatedAt.max()])
-                ..where(
-                  _db.transactions.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.transactions.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('transactions').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullChanges(
+        'transactions',
+        apply: (remote) => _db.transaction(() async {
           final remoteId = remote['id'] as String;
-          final localRows = await (_db.select(
-            _db.transactions,
-          )..where((t) => t.remoteId.equals(remoteId))).get();
-          final local = localRows.isEmpty ? null : localRows.first;
+          final local =
+              await (_db.select(_db.transactions)
+                    ..where((t) => t.remoteId.equals(remoteId))
+                    ..limit(1))
+                  .getSingleOrNull();
+          // A local row with unsynced edits always wins until it is pushed.
+          if (local != null && local.syncStatus != domain.SyncStatus.synced) {
+            return true;
+          }
 
-          // Tombstone: soft-deleted on another device. Mirror the delete
-          // locally (only when we hold no unsynced local edit of our own)
-          // instead of re-inserting/updating it below.
+          // Tombstone: soft-deleted on another device.
           if (remote['deleted_at'] != null) {
-            if (local != null &&
-                local.syncStatus == domain.SyncStatus.synced) {
+            if (local != null) {
               await (_db.delete(
                 _db.transactions,
               )..where((r) => r.id.equals(local.id))).go();
             }
-            continue;
+            return true;
           }
-          final remoteUpdatedAt = DateTime.tryParse(
-            remote['updated_at']?.toString() ?? '',
+
+          final updatedAt = _parseDate(remote['updated_at']);
+          if (local != null && !_isNewer(local.updatedAt, updatedAt)) {
+            return true;
+          }
+          final companion = TransactionsCompanion(
+            remoteId: Value(remoteId),
+            type: Value(
+              remote['type'] == 'income'
+                  ? domain.TransactionType.income
+                  : domain.TransactionType.expense,
+            ),
+            amount: Value((remote['amount'] as num).toDouble()),
+            category: Value(remote['category']),
+            description: Value(remote['description']),
+            date: Value(DateTime.parse(remote['transaction_date'])),
+            proofUrls: Value(_parseProofUrls(remote['proof_url'])),
+            source: Value(
+              remote['source']?.toString() ?? domain.TransactionSource.manual,
+            ),
+            sourceRef: Value(remote['source_ref']?.toString()),
+            syncStatus: const Value(domain.SyncStatus.synced),
+            updatedAt: Value(updatedAt),
           );
-
-          // Parse proof_url from remote. It could be a string (legacy) or a list (new).
-          List<String> remoteProofUrls = [];
-          final rawProof = remote['proof_url'];
-          if (rawProof is List) {
-            remoteProofUrls = rawProof.map((e) => e.toString()).toList();
-          } else if (rawProof is String) {
-            if (rawProof.startsWith('[')) {
-              try {
-                final decoded = jsonDecode(rawProof);
-                if (decoded is List) {
-                  remoteProofUrls = decoded.map((e) => e.toString()).toList();
-                }
-              } catch (_) {
-                remoteProofUrls = [];
-              }
-            } else {
-              remoteProofUrls = [rawProof];
-            }
-          }
-
           if (local == null) {
-            await _db
-                .into(_db.transactions)
-                .insert(
-                  TransactionsCompanion(
-                    remoteId: Value(remoteId),
-                    type: Value(
-                      remote['type'] == 'income'
-                          ? domain.TransactionType.income
-                          : domain.TransactionType.expense,
-                    ),
-                    amount: Value((remote['amount'] as num).toDouble()),
-                    category: Value(remote['category']),
-                    description: Value(remote['description']),
-                    date: Value(DateTime.parse(remote['transaction_date'])),
-                    proofUrls: Value(remoteProofUrls),
-                    source: Value(
-                      remote['source']?.toString() ??
-                          domain.TransactionSource.manual,
-                    ),
-                    sourceRef: Value(remote['source_ref']?.toString()),
-                    syncStatus: Value(domain.SyncStatus.synced),
-                    updatedAt: Value(remoteUpdatedAt),
-                  ),
-                );
-          } else if (local.syncStatus == domain.SyncStatus.synced) {
-            if (remoteUpdatedAt != null &&
-                (local.updatedAt == null ||
-                    remoteUpdatedAt.isAfter(local.updatedAt!))) {
-              await (_db.update(
-                _db.transactions,
-              )..where((r) => r.id.equals(local.id))).write(
-                TransactionsCompanion(
-                  type: Value(
-                    remote['type'] == 'income'
-                        ? domain.TransactionType.income
-                        : domain.TransactionType.expense,
-                  ),
-                  amount: Value((remote['amount'] as num).toDouble()),
-                  category: Value(remote['category']),
-                  description: Value(remote['description']),
-                  date: Value(DateTime.parse(remote['transaction_date'])),
-                  proofUrls: Value(remoteProofUrls),
-                  source: Value(
-                    remote['source']?.toString() ??
-                        domain.TransactionSource.manual,
-                  ),
-                  sourceRef: Value(remote['source_ref']?.toString()),
-                  updatedAt: Value(remoteUpdatedAt),
-                ),
-              );
-            }
+            await _db.into(_db.transactions).insert(companion);
+          } else {
+            await (_db.update(
+              _db.transactions,
+            )..where((r) => r.id.equals(local.id))).write(companion);
           }
-        }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+          return true;
+        }),
+      );
     } catch (e) {
-      final msg = 'Gagal pull transaksi: $e';
-      debugPrint(msg);
-      errors.add(msg);
+      _report(errors, 'Gagal pull transaksi: $e');
     }
     return errors;
   }
@@ -644,12 +554,13 @@ class SyncService {
 
     for (final package in pending) {
       try {
+        Future<void> write(QurbanPackagesCompanion companion) => (_db.update(
+          _db.qurbanPackages,
+        )..where((r) => r.id.equals(package.id))).write(companion);
+
         if (package.syncStatus == domain.SyncStatus.pendingDelete) {
           if (package.remoteId != null) {
-            await _supabase!
-                .from('qurban_packages')
-                .update(_deletedAtPayload())
-                .eq('id', package.remoteId!);
+            await _softDelete('qurban_packages', package.remoteId!);
           }
           await (_db.delete(
             _db.qurbanPackages,
@@ -657,73 +568,57 @@ class SyncService {
           continue;
         }
 
-        final remoteId = package.remoteId ?? const Uuid().v4();
-        if (package.remoteId == null) {
-          await (_db.update(_db.qurbanPackages)
-                ..where((r) => r.id.equals(package.id)))
-              .write(QurbanPackagesCompanion(remoteId: Value(remoteId)));
-        }
-
-        final data = {
-          'id': remoteId,
-          'name': package.name,
-          'monthly_amount': package.monthlyAmount,
-          'is_active': package.isActive,
-        };
-
-        if (package.syncStatus == domain.SyncStatus.pendingUpdate) {
-          final response = await _supabase!
-              .from('qurban_packages')
-              .update(data)
-              .eq('id', remoteId)
-              .select()
-              .single();
-
-          await (_db.update(
-            _db.qurbanPackages,
-          )..where((r) => r.id.equals(package.id))).write(
-            QurbanPackagesCompanion(
-              remoteId: Value(response['id']),
+        // An untouched seeded default was assumed into existence, not authored:
+        // the server owns it. Pushing it would revert another device's edits,
+        // and fails outright for roles that may not write packages.
+        if (package.syncStatus == domain.SyncStatus.pendingCreate &&
+            _seededPackageIds.contains(package.remoteId)) {
+          await write(
+            const QurbanPackagesCompanion(
               syncStatus: Value(domain.SyncStatus.synced),
-              updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
+              updatedAt: Value(null),
             ),
           );
           continue;
         }
 
-        // pendingCreate. ignoreDuplicates matters because the two default
-        // packages are seeded locally with FIXED remote ids on every fresh
-        // install. A plain upsert would make each new device overwrite the
-        // server's copy of those rows back to the hardcoded defaults, silently
-        // reverting any name/amount the admin had already changed and synced
-        // from another device. Insert-if-absent is the only safe semantic for a
-        // row this device merely assumed into existence rather than authored.
-        final rows = await _supabase!
+        final remoteId = package.remoteId ?? const Uuid().v4();
+        if (package.remoteId == null) {
+          await write(QurbanPackagesCompanion(remoteId: Value(remoteId)));
+        }
+        final snapshot = package.copyWith(remoteId: Value(remoteId));
+
+        final response = await _supabase!
             .from('qurban_packages')
-            .upsert(data, ignoreDuplicates: true)
-            .select();
+            .upsert({
+              'id': remoteId,
+              'name': package.name,
+              'monthly_amount': package.monthlyAmount,
+              'is_active': package.isActive,
+            })
+            .select()
+            .single();
 
-        // Empty rows => the server already had this id and kept its own values.
-        // Leave updatedAt null so the _pullQurbanPackages pass that runs
-        // immediately after this one treats the server row as newer and pulls
-        // the real values down over the local placeholder.
-        final inserted = rows.isEmpty ? null : rows.first;
-
-        await (_db.update(
-          _db.qurbanPackages,
-        )..where((r) => r.id.equals(package.id))).write(
-          QurbanPackagesCompanion(
-            remoteId: Value(inserted?['id'] as String? ?? remoteId),
-            syncStatus: Value(domain.SyncStatus.synced),
-            updatedAt: Value(
-              DateTime.tryParse(inserted?['updated_at']?.toString() ?? ''),
+        final outcome = await _settle(
+          _db.select(_db.qurbanPackages)..where((r) => r.id.equals(package.id)),
+          snapshot,
+          onUnchanged: () => write(
+            QurbanPackagesCompanion(
+              syncStatus: const Value(domain.SyncStatus.synced),
+              updatedAt: Value(_parseDate(response['updated_at'])),
+            ),
+          ),
+          onChanged: (current) => write(
+            QurbanPackagesCompanion(
+              syncStatus: Value(_stillPending(current.syncStatus)),
             ),
           ),
         );
+        if (outcome == _Settle.gone) {
+          await _softDelete('qurban_packages', remoteId);
+        }
       } catch (e) {
-        final msg = 'Gagal sync paket qurban ${package.name}: $e';
-        debugPrint(msg);
-        errors.add(msg);
+        _report(errors, 'Gagal sync paket qurban ${package.name}: $e');
       }
     }
     return errors;
@@ -731,95 +626,51 @@ class SyncService {
 
   Future<List<String>> _pullQurbanPackages() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.qurbanPackages)
-                ..addColumns([_db.qurbanPackages.updatedAt.max()])
-                ..where(
-                  _db.qurbanPackages.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.qurbanPackages.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('qurban_packages').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullChanges(
+        'qurban_packages',
+        apply: (remote) => _db.transaction(() async {
           final remoteId = remote['id'] as String;
-          final localRows = await (_db.select(
-            _db.qurbanPackages,
-          )..where((t) => t.remoteId.equals(remoteId))).get();
-          final local = localRows.isEmpty ? null : localRows.first;
-
-          // Tombstone: soft-deleted on another device. Mirror the delete
-          // locally (only when we hold no unsynced local edit of our own)
-          // instead of re-inserting/updating it below.
+          final local =
+              await (_db.select(_db.qurbanPackages)
+                    ..where((t) => t.remoteId.equals(remoteId))
+                    ..limit(1))
+                  .getSingleOrNull();
+          if (local != null && local.syncStatus != domain.SyncStatus.synced) {
+            return true;
+          }
           if (remote['deleted_at'] != null) {
-            if (local != null &&
-                local.syncStatus == domain.SyncStatus.synced) {
+            if (local != null) {
               await (_db.delete(
                 _db.qurbanPackages,
               )..where((r) => r.id.equals(local.id))).go();
             }
-            continue;
+            return true;
           }
-          final remoteUpdatedAt = DateTime.tryParse(
-            remote['updated_at']?.toString() ?? '',
+          final updatedAt = _parseDate(remote['updated_at']);
+          if (local != null && !_isNewer(local.updatedAt, updatedAt)) {
+            return true;
+          }
+          final companion = QurbanPackagesCompanion(
+            remoteId: Value(remoteId),
+            name: Value(remote['name'] ?? ''),
+            monthlyAmount: Value((remote['monthly_amount'] as num).toDouble()),
+            isActive: Value(remote['is_active'] ?? true),
+            syncStatus: const Value(domain.SyncStatus.synced),
+            updatedAt: Value(updatedAt),
           );
-
           if (local == null) {
-            await _db
-                .into(_db.qurbanPackages)
-                .insert(
-                  QurbanPackagesCompanion.insert(
-                    remoteId: Value(remoteId),
-                    name: remote['name'] ?? '',
-                    monthlyAmount: (remote['monthly_amount'] as num).toDouble(),
-                    isActive: Value(remote['is_active'] ?? true),
-                    syncStatus: const Value(domain.SyncStatus.synced),
-                    updatedAt: Value(remoteUpdatedAt),
-                  ),
-                );
-          } else if (local.syncStatus == domain.SyncStatus.synced) {
-            if (remoteUpdatedAt != null &&
-                (local.updatedAt == null ||
-                    remoteUpdatedAt.isAfter(local.updatedAt!))) {
-              await (_db.update(
-                _db.qurbanPackages,
-              )..where((r) => r.id.equals(local.id))).write(
-                QurbanPackagesCompanion(
-                  name: Value(remote['name'] ?? ''),
-                  monthlyAmount: Value(
-                    (remote['monthly_amount'] as num).toDouble(),
-                  ),
-                  isActive: Value(remote['is_active'] ?? true),
-                  updatedAt: Value(remoteUpdatedAt),
-                ),
-              );
-            }
+            await _db.into(_db.qurbanPackages).insert(companion);
+          } else {
+            await (_db.update(
+              _db.qurbanPackages,
+            )..where((r) => r.id.equals(local.id))).write(companion);
           }
-        }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+          return true;
+        }),
+      );
     } catch (e) {
-      final msg = 'Gagal pull paket qurban: $e';
-      debugPrint(msg);
-      errors.add(msg);
+      _report(errors, 'Gagal pull paket qurban: $e');
     }
     return errors;
   }
@@ -828,32 +679,124 @@ class SyncService {
     final errors = <String>[];
     final pending =
         await (_db.select(_db.qurbanParticipants)..where(
-              (t) => t.syncStatus.isNotValue(domain.SyncStatus.synced.index),
+              (t) => t.syncStatus.isIn([
+                domain.SyncStatus.pendingCreate.index,
+                domain.SyncStatus.pendingUpdate.index,
+              ]),
             ))
             .get();
 
-    const chunkSize = 50;
-
-    // Deletes stay one row at a time (not batched): each one needs its own
-    // server-side "does this participant have payments now?" re-check
-    // before the irreversible delete (see H4 in the audit) -- batching
-    // that safety check is significantly more complex and this path is
-    // rarely high-volume enough to need it.
+    final toUpsert = <QurbanParticipantEntity>[];
     for (final participant in pending) {
-      if (participant.syncStatus != domain.SyncStatus.pendingDelete) continue;
+      var snapshot = participant;
+      if (participant.remoteId == null) {
+        final remoteId = const Uuid().v4();
+        await (_db.update(_db.qurbanParticipants)
+              ..where((r) => r.id.equals(participant.id)))
+            .write(QurbanParticipantsCompanion(remoteId: Value(remoteId)));
+        snapshot = participant.copyWith(remoteId: Value(remoteId));
+      }
+      toUpsert.add(snapshot);
+    }
+
+    Map<String, dynamic> toPayload(QurbanParticipantEntity p) => {
+      'id': p.remoteId,
+      'name': p.name,
+      'phone': p.phone,
+      'address': p.address,
+      'notes': p.notes,
+      'start_month': _iso(p.startMonth),
+      'monthly_amount': p.monthlyAmount,
+      'total_months': p.totalMonths,
+    };
+
+    // Chunked upsert, with a row-by-row fallback so one bad row can't sink an
+    // otherwise-good chunk.
+    Future<void> push(List<QurbanParticipantEntity> chunk) async {
+      final response = await _supabase!
+          .from('qurban_participants')
+          .upsert(chunk.map(toPayload).toList())
+          .select();
+      final updatedAtById = {
+        for (final row in response) row['id'] as String: row['updated_at'],
+      };
+      for (final snapshot in chunk) {
+        Future<void> write(QurbanParticipantsCompanion companion) =>
+            (_db.update(
+              _db.qurbanParticipants,
+            )..where((r) => r.id.equals(snapshot.id))).write(companion);
+        final outcome = await _settle(
+          _db.select(_db.qurbanParticipants)
+            ..where((r) => r.id.equals(snapshot.id)),
+          snapshot,
+          onUnchanged: () => write(
+            QurbanParticipantsCompanion(
+              syncStatus: const Value(domain.SyncStatus.synced),
+              updatedAt: Value(_parseDate(updatedAtById[snapshot.remoteId])),
+            ),
+          ),
+          onChanged: (current) => write(
+            QurbanParticipantsCompanion(
+              syncStatus: Value(_stillPending(current.syncStatus)),
+            ),
+          ),
+        );
+        if (outcome == _Settle.gone) {
+          await _softDelete('qurban_participants', snapshot.remoteId!);
+        }
+      }
+    }
+
+    await _inChunks(
+      toUpsert,
+      push,
+      (p, e) => _report(errors, 'Gagal sync peserta qurban ${p.name}: $e'),
+    );
+    return errors;
+  }
+
+  Future<void> _inChunks<T>(
+    List<T> items,
+    Future<void> Function(List<T> chunk) push,
+    void Function(T item, Object error) onError,
+  ) async {
+    for (var i = 0; i < items.length; i += _chunkSize) {
+      final end = (i + _chunkSize < items.length)
+          ? i + _chunkSize
+          : items.length;
+      final chunk = items.sublist(i, end);
+      try {
+        await push(chunk);
+      } catch (_) {
+        for (final item in chunk) {
+          try {
+            await push([item]);
+          } catch (e) {
+            onError(item, e);
+          }
+        }
+      }
+    }
+  }
+
+  Future<List<String>> _pushQurbanParticipantDeletes() async {
+    final errors = <String>[];
+    final pending =
+        await (_db.select(_db.qurbanParticipants)..where(
+              (t) => t.syncStatus.equals(domain.SyncStatus.pendingDelete.index),
+            ))
+            .get();
+
+    for (final participant in pending) {
       try {
         if (participant.remoteId != null) {
-          // Re-check for payments on the SERVER (not just this device's
-          // local mirror) right before the irreversible delete: another
-          // device may have already synced payments for this participant
-          // that this device hasn't pulled yet. ON DELETE CASCADE would
-          // silently destroy those payments -- and orphan their linked
-          // income transactions -- if we only trusted the local check
-          // made when the delete was first requested.
+          // Re-check for live payments on the SERVER right before deleting:
+          // another device may have synced payments this one hasn't pulled.
           final remotePayments = await _supabase!
               .from('qurban_payments')
               .select('id')
               .eq('participant_id', participant.remoteId!)
+              .isFilter('deleted_at', null)
               .limit(1);
           if (remotePayments.isNotEmpty) {
             // Reject the delete and restore the participant instead of
@@ -866,214 +809,95 @@ class SyncService {
               ),
             );
             errors.add(
-              'Peserta ${participant.name} tidak jadi dihapus: sudah ada '
-              'pembayaran tersinkron dari perangkat lain. Tarik data '
-              'terbaru lalu coba lagi.',
+              'Peserta ${participant.name} tidak jadi dihapus: masih ada '
+              'pembayaran di server.',
             );
             continue;
           }
-          await _supabase
-              .from('qurban_participants')
-              .update(_deletedAtPayload())
-              .eq('id', participant.remoteId!);
+          await _softDelete('qurban_participants', participant.remoteId!);
         }
         await (_db.delete(
           _db.qurbanParticipants,
         )..where((r) => r.id.equals(participant.id))).go();
       } catch (e) {
-        final msg = 'Gagal hapus peserta qurban ${participant.name}: $e';
-        debugPrint(msg);
-        errors.add(msg);
+        _report(errors, 'Gagal hapus peserta qurban ${participant.name}: $e');
       }
     }
-
-    // Creates/updates: batched via chunked upsert (remoteId is the
-    // conflict key), with a per-chunk fallback to row-by-row processing so
-    // one bad row can't sink an otherwise-good chunk.
-    final effectiveRemoteId = <int, String>{};
-    final toUpsert = <QurbanParticipantEntity>[];
-    for (final participant in pending) {
-      if (participant.syncStatus == domain.SyncStatus.pendingDelete) continue;
-      var remoteId = participant.remoteId;
-      if (remoteId == null) {
-        remoteId = const Uuid().v4();
-        await (_db.update(_db.qurbanParticipants)
-              ..where((r) => r.id.equals(participant.id)))
-            .write(QurbanParticipantsCompanion(remoteId: Value(remoteId)));
-      }
-      effectiveRemoteId[participant.id] = remoteId;
-      toUpsert.add(participant);
-    }
-
-    Map<String, dynamic> toPayload(QurbanParticipantEntity p) => {
-      'id': effectiveRemoteId[p.id],
-      'name': p.name,
-      'phone': p.phone,
-      'address': p.address,
-      'notes': p.notes,
-      'start_month': p.startMonth.toIso8601String(),
-      'monthly_amount': p.monthlyAmount,
-      'total_months': p.totalMonths,
-    };
-
-    Future<void> pushOne(QurbanParticipantEntity p) async {
-      final response = await _supabase!
-          .from('qurban_participants')
-          .upsert(toPayload(p))
-          .select()
-          .single();
-      await (_db.update(
-        _db.qurbanParticipants,
-      )..where((r) => r.id.equals(p.id))).write(
-        QurbanParticipantsCompanion(
-          syncStatus: Value(domain.SyncStatus.synced),
-          updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-        ),
-      );
-    }
-
-    for (var i = 0; i < toUpsert.length; i += chunkSize) {
-      final end = (i + chunkSize < toUpsert.length)
-          ? i + chunkSize
-          : toUpsert.length;
-      final chunk = toUpsert.sublist(i, end);
-
-      try {
-        final response = await _supabase!
-            .from('qurban_participants')
-            .upsert(chunk.map(toPayload).toList())
-            .select();
-        final updatedAtById = {
-          for (final row in response)
-            row['id'] as String: row['updated_at'] as String?,
-        };
-        for (final p in chunk) {
-          await (_db.update(
-            _db.qurbanParticipants,
-          )..where((r) => r.id.equals(p.id))).write(
-            QurbanParticipantsCompanion(
-              syncStatus: Value(domain.SyncStatus.synced),
-              updatedAt: Value(
-                DateTime.tryParse(updatedAtById[effectiveRemoteId[p.id]] ?? ''),
-              ),
-            ),
-          );
-        }
-      } catch (e) {
-        for (final p in chunk) {
-          try {
-            await pushOne(p);
-          } catch (e2) {
-            final msg = 'Gagal sync peserta qurban ${p.name}: $e2';
-            debugPrint(msg);
-            errors.add(msg);
-          }
-        }
-      }
-    }
-
     return errors;
   }
 
   Future<List<String>> _pullQurbanParticipants() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.qurbanParticipants)
-                ..addColumns([_db.qurbanParticipants.updatedAt.max()])
-                ..where(
-                  _db.qurbanParticipants.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.qurbanParticipants.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('qurban_participants').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullChanges(
+        'qurban_participants',
+        apply: (remote) async {
           final remoteId = remote['id'] as String;
-          final localRows = await (_db.select(
-            _db.qurbanParticipants,
-          )..where((t) => t.remoteId.equals(remoteId))).get();
-          final local = localRows.isEmpty ? null : localRows.first;
-
-          // Tombstone: soft-deleted on another device. Mirror the delete
-          // locally (only when we hold no unsynced local edit of our own)
-          // instead of re-inserting/updating it below.
+          final local =
+              await (_db.select(_db.qurbanParticipants)
+                    ..where((t) => t.remoteId.equals(remoteId))
+                    ..limit(1))
+                  .getSingleOrNull();
+          if (local != null && local.syncStatus != domain.SyncStatus.synced) {
+            return true;
+          }
           if (remote['deleted_at'] != null) {
-            if (local != null &&
-                local.syncStatus == domain.SyncStatus.synced) {
+            if (local == null) return true;
+            // Only payments the server doesn't know about yet count. Synced
+            // ones get their own tombstones in the payment pull that follows.
+            final unsentPayments =
+                await (_db.select(_db.qurbanPayments)
+                      ..where((t) => t.participantId.equals(local.id))
+                      ..where(
+                        (t) => t.syncStatus.isIn([
+                          domain.SyncStatus.pendingCreate.index,
+                          domain.SyncStatus.pendingUpdate.index,
+                        ]),
+                      )
+                      ..limit(1))
+                    .get();
+            if (unsentPayments.isEmpty) {
               await (_db.delete(
                 _db.qurbanParticipants,
               )..where((r) => r.id.equals(local.id))).go();
+            } else {
+              // Deleted elsewhere while this device recorded money for them.
+              // Payments must keep their owner, so revive the participant.
+              await _supabase!
+                  .from('qurban_participants')
+                  .update({'deleted_at': null})
+                  .eq('id', remoteId);
             }
-            continue;
+            return true;
           }
-          final remoteUpdatedAt = DateTime.tryParse(
-            remote['updated_at']?.toString() ?? '',
+          final updatedAt = _parseDate(remote['updated_at']);
+          if (local != null && !_isNewer(local.updatedAt, updatedAt)) {
+            return true;
+          }
+          final companion = QurbanParticipantsCompanion(
+            remoteId: Value(remoteId),
+            name: Value(remote['name'] ?? ''),
+            phone: Value(remote['phone']),
+            address: Value(remote['address']),
+            notes: Value(remote['notes']),
+            startMonth: Value(DateTime.parse(remote['start_month'])),
+            monthlyAmount: Value((remote['monthly_amount'] as num).toDouble()),
+            totalMonths: Value(remote['total_months'] ?? 10),
+            syncStatus: const Value(domain.SyncStatus.synced),
+            updatedAt: Value(updatedAt),
           );
-
           if (local == null) {
-            await _db
-                .into(_db.qurbanParticipants)
-                .insert(
-                  QurbanParticipantsCompanion.insert(
-                    remoteId: Value(remoteId),
-                    name: remote['name'] ?? '',
-                    phone: Value(remote['phone']),
-                    address: Value(remote['address']),
-                    notes: Value(remote['notes']),
-                    startMonth: DateTime.parse(remote['start_month']),
-                    monthlyAmount: (remote['monthly_amount'] as num).toDouble(),
-                    totalMonths: Value(remote['total_months'] ?? 10),
-                    syncStatus: const Value(domain.SyncStatus.synced),
-                    updatedAt: Value(remoteUpdatedAt),
-                  ),
-                );
-          } else if (local.syncStatus == domain.SyncStatus.synced) {
-            if (remoteUpdatedAt != null &&
-                (local.updatedAt == null ||
-                    remoteUpdatedAt.isAfter(local.updatedAt!))) {
-              await (_db.update(
-                _db.qurbanParticipants,
-              )..where((r) => r.id.equals(local.id))).write(
-                QurbanParticipantsCompanion(
-                  name: Value(remote['name'] ?? ''),
-                  phone: Value(remote['phone']),
-                  address: Value(remote['address']),
-                  notes: Value(remote['notes']),
-                  startMonth: Value(DateTime.parse(remote['start_month'])),
-                  monthlyAmount: Value(
-                    (remote['monthly_amount'] as num).toDouble(),
-                  ),
-                  totalMonths: Value(remote['total_months'] ?? 10),
-                  updatedAt: Value(remoteUpdatedAt),
-                ),
-              );
-            }
+            await _db.into(_db.qurbanParticipants).insert(companion);
+          } else {
+            await (_db.update(
+              _db.qurbanParticipants,
+            )..where((r) => r.id.equals(local.id))).write(companion);
           }
-        }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+          return true;
+        },
+      );
     } catch (e) {
-      final msg = 'Gagal pull peserta qurban: $e';
-      debugPrint(msg);
-      errors.add(msg);
+      _report(errors, 'Gagal pull peserta qurban: $e');
     }
     return errors;
   }
@@ -1088,12 +912,13 @@ class SyncService {
 
     for (final payment in pending) {
       try {
+        Future<void> write(QurbanPaymentsCompanion companion) => (_db.update(
+          _db.qurbanPayments,
+        )..where((r) => r.id.equals(payment.id))).write(companion);
+
         if (payment.syncStatus == domain.SyncStatus.pendingDelete) {
           if (payment.remoteId != null) {
-            await _supabase!
-                .from('qurban_payments')
-                .update(_deletedAtPayload())
-                .eq('id', payment.remoteId!);
+            await _softDelete('qurban_payments', payment.remoteId!);
           }
           await (_db.delete(
             _db.qurbanPayments,
@@ -1127,46 +952,43 @@ class SyncService {
 
         final remoteId = payment.remoteId ?? const Uuid().v4();
         if (payment.remoteId == null) {
-          await (_db.update(_db.qurbanPayments)
-                ..where((r) => r.id.equals(payment.id)))
-              .write(QurbanPaymentsCompanion(remoteId: Value(remoteId)));
+          await write(QurbanPaymentsCompanion(remoteId: Value(remoteId)));
         }
+        final snapshot = payment.copyWith(remoteId: Value(remoteId));
 
-        final data = {
-          'id': remoteId,
-          'participant_id': participant!.remoteId,
-          'transaction_id': transaction!.remoteId,
-          'amount': payment.amount,
-          'payment_date': payment.paymentDate.toIso8601String(),
-          'note': payment.note,
-        };
+        final response = await _supabase!
+            .from('qurban_payments')
+            .upsert({
+              'id': remoteId,
+              'participant_id': participant!.remoteId,
+              'transaction_id': transaction!.remoteId,
+              'amount': payment.amount,
+              'payment_date': _iso(payment.paymentDate),
+              'note': payment.note,
+            })
+            .select()
+            .single();
 
-        final response = payment.syncStatus == domain.SyncStatus.pendingUpdate
-            ? await _supabase!
-                  .from('qurban_payments')
-                  .update(data)
-                  .eq('id', remoteId)
-                  .select()
-                  .single()
-            : await _supabase!
-                  .from('qurban_payments')
-                  .upsert(data)
-                  .select()
-                  .single();
-
-        await (_db.update(
-          _db.qurbanPayments,
-        )..where((r) => r.id.equals(payment.id))).write(
-          QurbanPaymentsCompanion(
-            remoteId: Value(response['id']),
-            syncStatus: Value(domain.SyncStatus.synced),
-            updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
+        final outcome = await _settle(
+          _db.select(_db.qurbanPayments)..where((r) => r.id.equals(payment.id)),
+          snapshot,
+          onUnchanged: () => write(
+            QurbanPaymentsCompanion(
+              syncStatus: const Value(domain.SyncStatus.synced),
+              updatedAt: Value(_parseDate(response['updated_at'])),
+            ),
+          ),
+          onChanged: (current) => write(
+            QurbanPaymentsCompanion(
+              syncStatus: Value(_stillPending(current.syncStatus)),
+            ),
           ),
         );
+        if (outcome == _Settle.gone) {
+          await _softDelete('qurban_payments', remoteId);
+        }
       } catch (e) {
-        final msg = 'Gagal sync pembayaran qurban ${payment.id}: $e';
-        debugPrint(msg);
-        errors.add(msg);
+        _report(errors, 'Gagal sync pembayaran qurban ${payment.id}: $e');
       }
     }
     return errors;
@@ -1174,86 +996,30 @@ class SyncService {
 
   Future<List<String>> _pullQurbanPayments() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.qurbanPayments)
-                ..addColumns([_db.qurbanPayments.updatedAt.max()])
-                ..where(
-                  _db.qurbanPayments.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.qurbanPayments.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('qurban_payments').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullChanges(
+        'qurban_payments',
+        apply: (remote) => _db.transaction(() async {
           final remoteId = remote['id'] as String;
-
-          // Tombstone: soft-deleted on another device. Mirror the delete
-          // locally (only when we hold no unsynced local edit) before the
-          // participant/transaction resolution below.
-          if (remote['deleted_at'] != null) {
-            final deletedRows = await (_db.select(
-              _db.qurbanPayments,
-            )..where((t) => t.remoteId.equals(remoteId))).get();
-            final deletedLocal = deletedRows.isEmpty
-                ? null
-                : deletedRows.first;
-            if (deletedLocal != null &&
-                deletedLocal.syncStatus == domain.SyncStatus.synced) {
-              await (_db.delete(
-                _db.qurbanPayments,
-              )..where((r) => r.id.equals(deletedLocal.id))).go();
-            }
-            continue;
-          }
-
-          final participantRemoteId = remote['participant_id']?.toString();
-          if (participantRemoteId == null) continue;
-
-          final participantRows = await (_db.select(
-            _db.qurbanParticipants,
-          )..where((t) => t.remoteId.equals(participantRemoteId))).get();
-          if (participantRows.isEmpty) continue;
-          final participant = participantRows.first;
+          final local =
+              await (_db.select(_db.qurbanPayments)
+                    ..where((t) => t.remoteId.equals(remoteId))
+                    ..limit(1))
+                  .getSingleOrNull();
 
           final transactionRemoteId = remote['transaction_id']?.toString();
           int? localTransactionId;
           if (transactionRemoteId != null) {
-            final transactionRows = await (_db.select(
-              _db.transactions,
-            )..where((t) => t.remoteId.equals(transactionRemoteId))).get();
-            if (transactionRows.isNotEmpty) {
-              localTransactionId = transactionRows.first.id;
-            }
+            final row =
+                await (_db.select(_db.transactions)
+                      ..where((t) => t.remoteId.equals(transactionRemoteId))
+                      ..limit(1))
+                    .getSingleOrNull();
+            localTransactionId = row?.id;
           }
 
-          final localRows = await (_db.select(
-            _db.qurbanPayments,
-          )..where((t) => t.remoteId.equals(remoteId))).get();
-          final local = localRows.isEmpty ? null : localRows.first;
-          final remoteUpdatedAt = DateTime.tryParse(
-            remote['updated_at']?.toString() ?? '',
-          );
-
           // Repair a link an earlier sync couldn't resolve (the payment was
-          // pulled while its cash transaction hadn't landed locally yet). The
-          // merge below only runs when the remote row is *newer*, so without
-          // this the payment would keep transactionId = null forever -- and a
+          // pulled while its cash transaction hadn't landed locally yet). A
           // null link makes updatePayment() mint a duplicate income row.
           if (local != null &&
               local.transactionId == null &&
@@ -1261,64 +1027,67 @@ class SyncService {
             await (_db.update(
               _db.qurbanPayments,
             )..where((r) => r.id.equals(local.id))).write(
-              QurbanPaymentsCompanion(
-                transactionId: Value(localTransactionId),
-              ),
+              QurbanPaymentsCompanion(transactionId: Value(localTransactionId)),
             );
           }
 
-          if (local == null) {
-            await _db
-                .into(_db.qurbanPayments)
-                .insert(
-                  QurbanPaymentsCompanion.insert(
-                    remoteId: Value(remoteId),
-                    participantId: participant.id,
-                    transactionId: Value(localTransactionId),
-                    amount: (remote['amount'] as num).toDouble(),
-                    paymentDate: DateTime.parse(remote['payment_date']),
-                    note: Value(remote['note']),
-                    syncStatus: const Value(domain.SyncStatus.synced),
-                    updatedAt: Value(remoteUpdatedAt),
-                  ),
-                );
-          } else if (local.syncStatus == domain.SyncStatus.synced) {
-            if (remoteUpdatedAt != null &&
-                (local.updatedAt == null ||
-                    remoteUpdatedAt.isAfter(local.updatedAt!))) {
-              await (_db.update(
-                _db.qurbanPayments,
-              )..where((r) => r.id.equals(local.id))).write(
-                QurbanPaymentsCompanion(
-                  participantId: Value(participant.id),
-                  // Value.absent(), not Value(null): if the linked transaction
-                  // simply isn't on this device yet, keep whatever link we
-                  // already have instead of wiping a good one.
-                  transactionId: localTransactionId != null
-                      ? Value(localTransactionId)
-                      : const Value.absent(),
-                  amount: Value((remote['amount'] as num).toDouble()),
-                  paymentDate: Value(DateTime.parse(remote['payment_date'])),
-                  note: Value(remote['note']),
-                  updatedAt: Value(remoteUpdatedAt),
-                ),
-              );
-            }
+          if (local != null && local.syncStatus != domain.SyncStatus.synced) {
+            return true;
           }
-        }
+          if (remote['deleted_at'] != null) {
+            if (local != null) {
+              await (_db.delete(
+                _db.qurbanPayments,
+              )..where((r) => r.id.equals(local.id))).go();
+            }
+            return true;
+          }
 
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+          final participantRemoteId = remote['participant_id']?.toString();
+          if (participantRemoteId == null) return true;
+          final participant =
+              await (_db.select(_db.qurbanParticipants)
+                    ..where((t) => t.remoteId.equals(participantRemoteId))
+                    ..limit(1))
+                  .getSingleOrNull();
+          if (participant == null) return false;
+
+          final updatedAt = _parseDate(remote['updated_at']);
+          if (local != null && !_isNewer(local.updatedAt, updatedAt)) {
+            return true;
+          }
+          final companion = QurbanPaymentsCompanion(
+            remoteId: Value(remoteId),
+            participantId: Value(participant.id),
+            // Value.absent(), not Value(null): if the linked transaction simply
+            // isn't on this device yet, keep whatever link we already have.
+            transactionId: localTransactionId != null
+                ? Value(localTransactionId)
+                : const Value.absent(),
+            amount: Value((remote['amount'] as num).toDouble()),
+            paymentDate: Value(DateTime.parse(remote['payment_date'])),
+            note: Value(remote['note']),
+            syncStatus: const Value(domain.SyncStatus.synced),
+            updatedAt: Value(updatedAt),
+          );
+          if (local == null) {
+            await _db.into(_db.qurbanPayments).insert(companion);
+          } else {
+            await (_db.update(
+              _db.qurbanPayments,
+            )..where((r) => r.id.equals(local.id))).write(companion);
+          }
+          return true;
+        }),
+      );
     } catch (e) {
-      final msg = 'Gagal pull pembayaran qurban: $e';
-      debugPrint(msg);
-      errors.add(msg);
+      _report(errors, 'Gagal pull pembayaran qurban: $e');
     }
     return errors;
   }
 
   // --- Activities Sync ---
+
   Future<List<String>> _pushActivities() async {
     final errors = <String>[];
     final pending =
@@ -1327,159 +1096,80 @@ class SyncService {
             ))
             .get();
 
-    const chunkSize = 50;
-
-    Map<String, dynamic> toPayload(ActivityEntity a) => {
-      'id': a.remoteId,
-      'title': a.title,
-      'description': a.description,
-      'type': a.type,
-      'activity_date': a.date.toIso8601String(),
-      'pic_name': a.picName,
-    };
-
-    Future<void> pushOneUpsert(ActivityEntity a) async {
-      final response = await _supabase!
-          .from('activities')
-          .upsert(toPayload(a))
-          .select()
-          .single();
-      await (_db.update(_db.activities)..where((r) => r.id.equals(a.id))).write(
-        ActivitiesCompanion(
-          syncStatus: Value(domain.SyncStatus.synced),
-          updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-        ),
-      );
-    }
-
-    // Upsert covers both pendingCreate and pendingUpdate uniformly (each
-    // row already carries its own remoteId as the conflict key), batched
-    // in chunks instead of one request per row. A chunk that fails falls
-    // back to processing its rows individually, so one bad row can't sink
-    // an otherwise-good chunk -- same error isolation as before, just
-    // fewer round trips in the common case where nothing fails.
     final toUpsert = <ActivityEntity>[];
     for (final a in pending) {
-      if (a.syncStatus == domain.SyncStatus.pendingCreate ||
-          (a.syncStatus == domain.SyncStatus.pendingUpdate &&
-              a.remoteId != null)) {
-        if (a.remoteId == null) {
-          final newRemoteId = const Uuid().v4();
-          await (_db.update(_db.activities)..where((r) => r.id.equals(a.id)))
-              .write(ActivitiesCompanion(remoteId: Value(newRemoteId)));
-          toUpsert.add(
-            ActivityEntity(
-              id: a.id,
-              remoteId: newRemoteId,
-              title: a.title,
-              description: a.description,
-              type: a.type,
-              date: a.date,
-              picName: a.picName,
-              syncStatus: a.syncStatus,
-              createdAt: a.createdAt,
-              updatedAt: a.updatedAt,
-            ),
-          );
-        } else {
-          toUpsert.add(a);
-        }
+      if (a.syncStatus == domain.SyncStatus.pendingDelete) continue;
+      var snapshot = a;
+      if (a.remoteId == null) {
+        final remoteId = const Uuid().v4();
+        await (_db.update(_db.activities)..where((r) => r.id.equals(a.id)))
+            .write(ActivitiesCompanion(remoteId: Value(remoteId)));
+        snapshot = a.copyWith(remoteId: Value(remoteId));
       }
+      toUpsert.add(snapshot);
     }
 
-    for (var i = 0; i < toUpsert.length; i += chunkSize) {
-      final end = (i + chunkSize < toUpsert.length)
-          ? i + chunkSize
-          : toUpsert.length;
-      final chunk = toUpsert.sublist(i, end);
-
-      try {
-        final response = await _supabase!
-            .from('activities')
-            .upsert(chunk.map(toPayload).toList())
-            .select();
-        final updatedAtById = {
-          for (final row in response)
-            row['id'] as String: row['updated_at'] as String?,
-        };
-        for (final a in chunk) {
-          await (_db.update(
-            _db.activities,
-          )..where((r) => r.id.equals(a.id))).write(
+    Future<void> push(List<ActivityEntity> chunk) async {
+      final response = await _supabase!
+          .from('activities')
+          .upsert(
+            chunk
+                .map(
+                  (a) => {
+                    'id': a.remoteId,
+                    'title': a.title,
+                    'description': a.description,
+                    'type': a.type,
+                    'activity_date': _iso(a.date),
+                    'pic_name': a.picName,
+                  },
+                )
+                .toList(),
+          )
+          .select();
+      final updatedAtById = {
+        for (final row in response) row['id'] as String: row['updated_at'],
+      };
+      for (final snapshot in chunk) {
+        Future<void> write(ActivitiesCompanion companion) => (_db.update(
+          _db.activities,
+        )..where((r) => r.id.equals(snapshot.id))).write(companion);
+        final outcome = await _settle(
+          _db.select(_db.activities)..where((r) => r.id.equals(snapshot.id)),
+          snapshot,
+          onUnchanged: () => write(
             ActivitiesCompanion(
-              syncStatus: Value(domain.SyncStatus.synced),
-              updatedAt: Value(
-                DateTime.tryParse(updatedAtById[a.remoteId] ?? ''),
-              ),
+              syncStatus: const Value(domain.SyncStatus.synced),
+              updatedAt: Value(_parseDate(updatedAtById[snapshot.remoteId])),
             ),
-          );
-        }
-      } catch (e) {
-        for (final a in chunk) {
-          try {
-            await pushOneUpsert(a);
-          } catch (e2) {
-            final msg = 'Gagal sync kegiatan ${a.title}: $e2';
-            debugPrint(msg);
-            errors.add(msg);
-          }
+          ),
+          onChanged: (current) => write(
+            ActivitiesCompanion(
+              syncStatus: Value(_stillPending(current.syncStatus)),
+            ),
+          ),
+        );
+        if (outcome == _Settle.gone) {
+          await _softDelete('activities', snapshot.remoteId!);
         }
       }
     }
 
-    // Deletes, batched the same way.
-    final toDelete = pending
-        .where(
-          (a) => a.syncStatus == domain.SyncStatus.pendingDelete,
-        )
-        .toList();
+    await _inChunks(
+      toUpsert,
+      push,
+      (a, e) => _report(errors, 'Gagal sync kegiatan ${a.title}: $e'),
+    );
 
-    // Separate into items that need server soft-delete (have remoteId)
-    // and items that only need local cleanup (no remoteId).
-    final toDeleteRemote = toDelete.where((a) => a.remoteId != null).toList();
-    final toDeleteLocalOnly =
-        toDelete.where((a) => a.remoteId == null).toList();
-
-    // Clean up local-only records immediately (nothing to sync).
-    for (final a in toDeleteLocalOnly) {
-      await (_db.delete(
-        _db.activities,
-      )..where((r) => r.id.equals(a.id))).go();
-    }
-
-    for (var i = 0; i < toDeleteRemote.length; i += chunkSize) {
-      final end = (i + chunkSize < toDeleteRemote.length)
-          ? i + chunkSize
-          : toDeleteRemote.length;
-      final chunk = toDeleteRemote.sublist(i, end);
-      final ids = chunk.map((a) => a.remoteId!).toList();
-
+    for (final a in pending) {
+      if (a.syncStatus != domain.SyncStatus.pendingDelete) continue;
       try {
-        await _supabase!
-            .from('activities')
-            .update(_deletedAtPayload())
-            .inFilter('id', ids);
-        for (final a in chunk) {
-          await (_db.delete(
-            _db.activities,
-          )..where((r) => r.id.equals(a.id))).go();
-        }
+        if (a.remoteId != null) await _softDelete('activities', a.remoteId!);
+        await (_db.delete(
+          _db.activities,
+        )..where((r) => r.id.equals(a.id))).go();
       } catch (e) {
-        for (final a in chunk) {
-          try {
-            await _supabase!
-                .from('activities')
-                .update(_deletedAtPayload())
-                .eq('id', a.remoteId!);
-            await (_db.delete(
-              _db.activities,
-            )..where((r) => r.id.equals(a.id))).go();
-          } catch (e2) {
-            final msg = 'Gagal hapus kegiatan ${a.title}: $e2';
-            debugPrint(msg);
-            errors.add(msg);
-          }
-        }
+        _report(errors, 'Gagal hapus kegiatan ${a.title}: $e');
       }
     }
 
@@ -1488,102 +1178,59 @@ class SyncService {
 
   Future<List<String>> _pullActivities() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.activities)
-                ..addColumns([_db.activities.updatedAt.max()])
-                ..where(
-                  _db.activities.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.activities.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('activities').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullChanges(
+        'activities',
+        apply: (remote) => _db.transaction(() async {
           final remoteId = remote['id'] as String;
-          final localRows = await (_db.select(
-            _db.activities,
-          )..where((t) => t.remoteId.equals(remoteId))).get();
-          final local = localRows.isEmpty ? null : localRows.first;
-
-          // Tombstone: soft-deleted on another device. Mirror the delete
-          // locally (only when we hold no unsynced local edit of our own)
-          // instead of re-inserting/updating it below.
+          final local =
+              await (_db.select(_db.activities)
+                    ..where((t) => t.remoteId.equals(remoteId))
+                    ..limit(1))
+                  .getSingleOrNull();
+          if (local != null && local.syncStatus != domain.SyncStatus.synced) {
+            return true;
+          }
           if (remote['deleted_at'] != null) {
-            if (local != null &&
-                local.syncStatus == domain.SyncStatus.synced) {
+            if (local != null) {
               await (_db.delete(
                 _db.activities,
               )..where((r) => r.id.equals(local.id))).go();
             }
-            continue;
+            return true;
           }
-          final remoteUpdatedAt = DateTime.tryParse(
-            remote['updated_at']?.toString() ?? '',
+          final updatedAt = _parseDate(remote['updated_at']);
+          if (local != null && !_isNewer(local.updatedAt, updatedAt)) {
+            return true;
+          }
+          final companion = ActivitiesCompanion(
+            remoteId: Value(remoteId),
+            title: Value(remote['title']),
+            description: Value(remote['description']),
+            type: Value(remote['type']),
+            date: Value(DateTime.parse(remote['activity_date'])),
+            picName: Value(remote['pic_name']),
+            syncStatus: const Value(domain.SyncStatus.synced),
+            updatedAt: Value(updatedAt),
           );
-
           if (local == null) {
-            await _db
-                .into(_db.activities)
-                .insert(
-                  ActivitiesCompanion(
-                    remoteId: Value(remoteId),
-                    title: Value(remote['title']),
-                    description: Value(remote['description']),
-                    type: Value(remote['type']),
-                    date: Value(DateTime.parse(remote['activity_date'])),
-                    picName: Value(remote['pic_name']),
-                    syncStatus: Value(domain.SyncStatus.synced),
-                    updatedAt: Value(remoteUpdatedAt),
-                  ),
-                );
-          } else if (local.syncStatus == domain.SyncStatus.synced) {
-            if (remoteUpdatedAt != null &&
-                (local.updatedAt == null ||
-                    remoteUpdatedAt.isAfter(local.updatedAt!))) {
-              await (_db.update(
-                _db.activities,
-              )..where((r) => r.id.equals(local.id))).write(
-                ActivitiesCompanion(
-                  title: Value(remote['title']),
-                  description: Value(remote['description']),
-                  type: Value(remote['type']),
-                  date: Value(DateTime.parse(remote['activity_date'])),
-                  picName: Value(remote['pic_name']),
-                  updatedAt: Value(remoteUpdatedAt),
-                ),
-              );
-            }
+            await _db.into(_db.activities).insert(companion);
+          } else {
+            await (_db.update(
+              _db.activities,
+            )..where((r) => r.id.equals(local.id))).write(companion);
           }
-        }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+          return true;
+        }),
+      );
     } catch (e) {
-      final msg = 'Gagal pull kegiatan: $e';
-      debugPrint(msg);
-      errors.add(msg);
+      _report(errors, 'Gagal pull kegiatan: $e');
     }
     return errors;
   }
 
   // --- Mosque Profile Sync ---
+
   Future<List<String>> _pushMosqueProfile() async {
     final errors = <String>[];
     final pending =
@@ -1592,23 +1239,18 @@ class SyncService {
             ))
             .get();
 
-    for (final p in pending) {
+    for (final profile in pending) {
       try {
         String? logoUrl;
-        // Tracks a logo-specific failure so it never blocks unrelated
-        // name/address edits from syncing (previously a missing/failed
-        // logo upload threw before the update/insert call ran at all,
-        // freezing the whole profile row -- including fields that have
-        // nothing to do with the logo -- until the logo problem resolved).
+        // A logo failure must never block unrelated name/address edits.
         var logoUploadFailed = false;
-        if (p.logoPath != null) {
-          if (p.logoPath!.startsWith('http')) {
-            // Already a remote URL
-            logoUrl = p.logoPath;
+        final logoPath = profile.logoPath;
+        if (logoPath != null) {
+          if (logoPath.startsWith('http')) {
+            logoUrl = logoPath;
           } else {
-            // Local file, try to upload
             try {
-              logoUrl = await _uploadFile(p.logoPath!, 'logos');
+              logoUrl = await _uploadFile(logoPath, 'logos');
               if (logoUrl == null) logoUploadFailed = true;
             } catch (e) {
               debugPrint('Gagal upload logo masjid: $e');
@@ -1618,22 +1260,16 @@ class SyncService {
         }
 
         final data = {
-          'name': p.name,
-          'address': p.address,
-          // Omit the key entirely on failure (rather than sending null) so
-          // PostgREST leaves the remote logo_url untouched instead of
-          // wiping it out.
-          if (!logoUploadFailed) 'logo_url': logoUrl,
+          'name': profile.name,
+          'address': profile.address,
+          // Omitted (not null) when we have nothing to say about the logo, so
+          // a device without a local logo can't wipe the server's one.
+          'logo_url': ?logoUrl,
         };
 
-        // Nothing in the schema limits mosque_profiles to one row. A device
-        // whose local profile has no remoteId yet -- fresh install that edited
-        // the profile before its first pull, a reset local DB, a re-register --
-        // used to INSERT a second mosque, and from then on different devices
-        // would show different names/logos depending on which row their pull
-        // happened to land on. Adopt the existing remote row instead; only
-        // insert when the mosque genuinely has no profile on the server yet.
-        var remoteId = p.remoteId;
+        // Nothing in the schema limits mosque_profiles to one row, so adopt the
+        // existing remote row instead of inserting a second mosque.
+        var remoteId = profile.remoteId;
         if (remoteId == null) {
           final existing = await _supabase!
               .from('mosque_profiles')
@@ -1644,40 +1280,47 @@ class SyncService {
           remoteId = existing?['id'] as String?;
         }
 
-        Map<String, dynamic> response;
-        if (remoteId != null) {
-          response = await _supabase!
-              .from('mosque_profiles')
-              .update(data)
-              .eq('id', remoteId)
-              .select()
-              .single();
-        } else {
-          response = await _supabase!
-              .from('mosque_profiles')
-              .insert(data)
-              .select()
-              .single();
-        }
+        final Map<String, dynamic> response = remoteId != null
+            ? await _supabase!
+                  .from('mosque_profiles')
+                  .update(data)
+                  .eq('id', remoteId)
+                  .select()
+                  .single()
+            : await _supabase!
+                  .from('mosque_profiles')
+                  .insert(data)
+                  .select()
+                  .single();
 
-        await (_db.update(
+        Future<void> write(MosqueProfilesCompanion companion) => (_db.update(
           _db.mosqueProfiles,
-        )..where((r) => r.id.equals(p.id))).write(
-          MosqueProfilesCompanion(
-            remoteId: Value(response['id']),
-            syncStatus: Value(
-              logoUploadFailed
-                  ? domain.SyncStatus.pendingUpdate
-                  : domain.SyncStatus.synced,
+        )..where((r) => r.id.equals(profile.id))).write(companion);
+
+        await _settle(
+          _db.select(_db.mosqueProfiles)..where((r) => r.id.equals(profile.id)),
+          profile,
+          // logoPath intentionally keeps the local file when there is one: it
+          // still renders offline, and a pull replaces it with the URL.
+          onUnchanged: () => write(
+            MosqueProfilesCompanion(
+              remoteId: Value(response['id']),
+              syncStatus: Value(
+                logoUploadFailed
+                    ? domain.SyncStatus.pendingUpdate
+                    : domain.SyncStatus.synced,
+              ),
+              logoPath: (!logoUploadFailed && logoUrl != null)
+                  ? Value(logoUrl)
+                  : const Value.absent(),
+              updatedAt: Value(_parseDate(response['updated_at'])),
             ),
-            // Adopt the durable remote URL locally after a successful upload so
-            // this device stops depending on the local file (which may later be
-            // cleared). _pullMosqueProfile won't repair it -- the remote row
-            // isn't "newer" -- so it has to happen here.
-            logoPath: (!logoUploadFailed && logoUrl != null)
-                ? Value(logoUrl)
-                : const Value.absent(),
-            updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
+          ),
+          onChanged: (current) => write(
+            MosqueProfilesCompanion(
+              remoteId: Value(response['id']),
+              syncStatus: Value(_stillPending(current.syncStatus)),
+            ),
           ),
         );
 
@@ -1687,9 +1330,7 @@ class SyncService {
           );
         }
       } catch (e) {
-        final msg = 'Gagal sync profil: $e';
-        debugPrint(msg);
-        errors.add(msg);
+        _report(errors, 'Gagal sync profil: $e');
       }
     }
     return errors;
@@ -1698,249 +1339,242 @@ class SyncService {
   Future<List<String>> _pullMosqueProfile() async {
     final errors = <String>[];
     try {
-      // order(): nothing constrains mosque_profiles to a single row, and a bare
-      // limit(1) lets PostgREST return whichever row it happens to reach first.
-      // If duplicates ever exist, two devices would otherwise settle on
-      // different profiles and the mosque name/logo would appear to change by
-      // itself after a sync. Oldest row wins, consistently, everywhere.
+      // Oldest row wins, consistently, on every device.
       final response = await _supabase!
           .from('mosque_profiles')
           .select()
           .order('created_at', ascending: true)
           .limit(1)
           .maybeSingle();
-      if (response != null) {
-        final remoteId = response['id'] as String;
-        // order + limit(1) instead of a throwing getSingleOrNull(), in case
-        // a pre-fix duplicate row still exists locally on this device.
+      if (response == null) return errors;
+
+      await _db.transaction(() async {
         final local =
             await (_db.select(_db.mosqueProfiles)
                   ..orderBy([(t) => OrderingTerm.asc(t.id)])
                   ..limit(1))
                 .getSingleOrNull();
-        final remoteUpdatedAt = DateTime.tryParse(
-          response['updated_at']?.toString() ?? '',
-        );
-
-        if (local == null) {
-          await _db
-              .into(_db.mosqueProfiles)
-              .insert(
-                MosqueProfilesCompanion(
-                  remoteId: Value(remoteId),
-                  name: Value(response['name']),
-                  address: Value(response['address']),
-                  logoPath: Value(response['logo_url']),
-                  syncStatus: Value(domain.SyncStatus.synced),
-                  updatedAt: Value(remoteUpdatedAt),
-                ),
-              );
-        } else if (local.syncStatus == domain.SyncStatus.synced) {
-          if (remoteUpdatedAt != null &&
-              (local.updatedAt == null ||
-                  remoteUpdatedAt.isAfter(local.updatedAt!))) {
-            await (_db.update(
-              _db.mosqueProfiles,
-            )..where((r) => r.id.equals(local.id))).write(
-              MosqueProfilesCompanion(
-                name: Value(response['name']),
-                address: Value(response['address']),
-                logoPath: Value(response['logo_url']),
-                updatedAt: Value(remoteUpdatedAt),
-              ),
-            );
-          }
+        if (local != null && local.syncStatus != domain.SyncStatus.synced) {
+          return;
         }
-      }
+        final updatedAt = _parseDate(response['updated_at']);
+        if (local != null && !_isNewer(local.updatedAt, updatedAt)) return;
+        final companion = MosqueProfilesCompanion(
+          remoteId: Value(response['id'] as String),
+          name: Value(response['name']),
+          address: Value(response['address']),
+          logoPath: Value(response['logo_url']),
+          syncStatus: const Value(domain.SyncStatus.synced),
+          updatedAt: Value(updatedAt),
+        );
+        if (local == null) {
+          await _db.into(_db.mosqueProfiles).insert(companion);
+        } else {
+          await (_db.update(
+            _db.mosqueProfiles,
+          )..where((r) => r.id.equals(local.id))).write(companion);
+        }
+      });
     } catch (e) {
-      final msg = 'Gagal pull profil: $e';
-      debugPrint(msg);
-      errors.add(msg);
+      _report(errors, 'Gagal pull profil: $e');
     }
     return errors;
   }
 
+  // --- Users Sync ---
+
+  Future<List<UserEntity>> _usersWithStatus(domain.SyncStatus status) =>
+      (_db.select(
+        _db.users,
+      )..where((t) => t.syncStatus.equals(status.index))).get();
+
+  Future<void> _writeUser(int id, UsersCompanion companion) =>
+      (_db.update(_db.users)..where((r) => r.id.equals(id))).write(companion);
+
+  /// Links a "pending create" row to an account that already exists on the
+  /// server (an earlier create whose response was lost, or a row an older build
+  /// wrongly queued at login). Returns false if there is no such account.
+  Future<bool> _adoptServerUser(UserEntity user) async {
+    Map<String, dynamic>? match;
+    final remoteId = user.remoteId;
+    if (remoteId != null) {
+      match = await _supabase!
+          .from('profiles')
+          .select('id')
+          .eq('id', remoteId)
+          .maybeSingle();
+    }
+    match ??= await _supabase!
+        .from('profiles')
+        .select('id')
+        .eq('email', user.email.toLowerCase())
+        .limit(1)
+        .maybeSingle();
+    if (match == null) return false;
+
+    final adoptedId = match['id'] as String;
+    await _writeUser(
+      user.id,
+      UsersCompanion(
+        remoteId: Value(adoptedId),
+        syncStatus: const Value(domain.SyncStatus.synced),
+        updatedAt: const Value(null),
+      ),
+    );
+    await _authLocalDatasource?.updateUserId(user.email, adoptedId);
+    if (remoteId != null) {
+      await _authLocalDatasource?.deletePendingUserPassword(remoteId);
+    }
+    return true;
+  }
+
   Future<List<String>> _pushUsers() async {
     final errors = <String>[];
-    try {
-      final client = _supabase;
-      if (client == null) {
-        errors.add('Supabase client not initialized for user sync');
-        return errors;
-      }
+    final client = _supabase!;
+    final credentials = _authLocalDatasource;
 
-      // Handle Pending Create
-      final pendingCreate =
-          await (_db.select(_db.users)..where(
-                (t) =>
-                    t.syncStatus.equals(domain.SyncStatus.pendingCreate.index),
-              ))
-              .get();
+    for (final user in await _usersWithStatus(
+      domain.SyncStatus.pendingCreate,
+    )) {
+      try {
+        final tempUserId = user.remoteId;
+        final password = tempUserId == null
+            ? null
+            : await credentials?.getPendingUserPassword(tempUserId);
 
-      final authLocalDatasource = GetIt.I.isRegistered<AuthLocalDatasource>()
-          ? GetIt.I<AuthLocalDatasource>()
-          : null;
-
-      for (final user in pendingCreate) {
-        try {
-          final tempUserId = user.remoteId;
-          if (authLocalDatasource == null || tempUserId == null) {
-            throw Exception('Pending user credential store is unavailable');
-          }
-
-          final password = await authLocalDatasource.getPendingUserPassword(
-            tempUserId,
+        if (password == null) {
+          if (await _adoptServerUser(user)) continue;
+          throw Exception(
+            'Password awal tidak tersimpan di perangkat ini. Hapus lalu buat '
+            'ulang pengguna tersebut.',
           );
-
-          if (password == null) {
-            throw Exception('Password not found for pending user');
-          }
-
-          final result = await _adminUserService.createUser(
-            email: user.email,
-            password: password,
-            fullName: user.fullName ?? '',
-            username: user.username,
-            role: user.role,
-          );
-
-          if (result.isBackendUnavailable) {
-            debugPrint(_adminUserDeferredMessage('create', user.fullName));
-            continue;
-          }
-
-          if (!result.isSuccess || result.userId == null) {
-            throw Exception(result.message ?? 'Admin user create failed');
-          }
-
-          await _updateUserSynced(user.id, result.userId!, result.updatedAt);
-          await authLocalDatasource.deletePendingUserPassword(tempUserId);
-        } catch (e) {
-          final msg = 'Gagal create user ${user.fullName}: $e';
-          debugPrint(msg);
-          errors.add(msg);
         }
-      }
 
-      // Handle Pending Update
-      final pendingUpdate =
-          await (_db.select(_db.users)..where(
-                (t) =>
-                    t.syncStatus.equals(domain.SyncStatus.pendingUpdate.index),
-              ))
-              .get();
+        final result = await _adminUserService.createUser(
+          email: user.email,
+          password: password,
+          fullName: user.fullName ?? '',
+          username: user.username,
+          role: user.role,
+        );
 
-      for (final user in pendingUpdate) {
-        if (user.remoteId == null) continue;
-
-        // Self-edit replay. The admin-users Edge Function requires an admin
-        // caller, so a non-admin editing their OWN profile (e.g. offline) can't
-        // go through it. RLS lets a user update their own profiles row
-        // (non-role columns), so replay the edit directly. Admins editing their
-        // own profile take this same direct self-update path.
-        if (user.remoteId == _supabase?.auth.currentUser?.id) {
-          try {
-            final response = await _supabase!
-                .from('profiles')
-                .update({
-                  'email': user.email,
-                  'full_name': user.fullName,
-                  'username': user.username,
-                })
-                .eq('id', user.remoteId!)
-                .select('updated_at')
-                .single();
-            await (_db.update(
-              _db.users,
-            )..where((r) => r.id.equals(user.id))).write(
-              UsersCompanion(
-                syncStatus: Value(domain.SyncStatus.synced),
-                updatedAt: Value(
-                  DateTime.tryParse(response['updated_at']?.toString() ?? ''),
-                ),
-              ),
-            );
-          } catch (e) {
-            final msg = 'Gagal sync profil sendiri ${user.fullName}: $e';
-            debugPrint(msg);
-            errors.add(msg);
-          }
+        if (result.isBackendUnavailable) {
+          debugPrint(_adminUserDeferredMessage('create', user.fullName));
           continue;
         }
 
-        try {
+        if (!result.isSuccess || result.userId == null) {
+          final message = result.message ?? 'Admin user create failed';
+          if (message.toLowerCase().contains('already') &&
+              await _adoptServerUser(user)) {
+            continue;
+          }
+          throw Exception(message);
+        }
+
+        await _writeUser(
+          user.id,
+          UsersCompanion(
+            remoteId: Value(result.userId),
+            syncStatus: const Value(domain.SyncStatus.synced),
+            updatedAt: Value(_parseDate(result.updatedAt)),
+          ),
+        );
+        await credentials?.updateUserId(user.email, result.userId!);
+        await credentials?.deletePendingUserPassword(tempUserId!);
+      } catch (e) {
+        _report(errors, 'Gagal create user ${user.fullName}: $e');
+      }
+    }
+
+    for (final user in await _usersWithStatus(
+      domain.SyncStatus.pendingUpdate,
+    )) {
+      final remoteId = user.remoteId;
+      if (remoteId == null) continue;
+      try {
+        final pendingPassword = await credentials?.getPendingUserPassword(
+          remoteId,
+        );
+
+        // Self-edit replay. The admin-users Edge Function requires an admin
+        // caller, so a non-admin editing their OWN profile can't go through it.
+        // RLS lets a user update their own profiles row (non-role columns).
+        if (remoteId == client.auth.currentUser?.id) {
+          if (pendingPassword != null) {
+            await client.auth.updateUser(
+              UserAttributes(password: pendingPassword),
+            );
+          }
+          final response = await client
+              .from('profiles')
+              .update({'full_name': user.fullName, 'username': user.username})
+              .eq('id', remoteId)
+              .select('updated_at')
+              .single();
+          await _writeUser(
+            user.id,
+            UsersCompanion(
+              syncStatus: const Value(domain.SyncStatus.synced),
+              updatedAt: Value(_parseDate(response['updated_at'])),
+            ),
+          );
+        } else {
           final result = await _adminUserService.updateUser(
-            userId: user.remoteId!,
+            userId: remoteId,
             email: user.email,
             fullName: user.fullName ?? '',
             username: user.username,
             role: user.role,
+            password: pendingPassword,
           );
 
           if (result.isBackendUnavailable) {
             debugPrint(_adminUserDeferredMessage('update', user.fullName));
             continue;
           }
-
           if (!result.isSuccess) {
             throw Exception(result.message ?? 'Admin user update failed');
           }
-
-          await (_db.update(
-            _db.users,
-          )..where((r) => r.id.equals(user.id))).write(
+          await _writeUser(
+            user.id,
             UsersCompanion(
-              syncStatus: Value(domain.SyncStatus.synced),
-              updatedAt: Value(DateTime.tryParse(result.updatedAt ?? '')),
+              syncStatus: const Value(domain.SyncStatus.synced),
+              updatedAt: Value(_parseDate(result.updatedAt)),
             ),
           );
-        } catch (e) {
-          final msg = 'Gagal update user ${user.fullName}: $e';
-          debugPrint(msg);
-          errors.add(msg);
         }
+        if (pendingPassword != null) {
+          await credentials?.deletePendingUserPassword(remoteId);
+        }
+      } catch (e) {
+        _report(errors, 'Gagal update user ${user.fullName}: $e');
       }
+    }
 
-      // Handle Pending Delete
-      final pendingDelete =
-          await (_db.select(_db.users)..where(
-                (t) =>
-                    t.syncStatus.equals(domain.SyncStatus.pendingDelete.index),
-              ))
-              .get();
-
-      for (final user in pendingDelete) {
-        if (user.remoteId == null) {
-          // Local only, just delete
-          await (_db.delete(
-            _db.users,
-          )..where((r) => r.id.equals(user.id))).go();
-          continue;
-        }
-
-        try {
+    for (final user in await _usersWithStatus(
+      domain.SyncStatus.pendingDelete,
+    )) {
+      try {
+        if (user.remoteId != null) {
           final result = await _adminUserService.deleteUser(user.remoteId!);
           if (result.isBackendUnavailable) {
             debugPrint(_adminUserDeferredMessage('delete', user.fullName));
             continue;
           }
-
           if (!result.isSuccess) {
             throw Exception(result.message ?? 'Admin user delete failed');
           }
-
-          // Delete from local DB - only reaches here if no exception or 404
-          await (_db.delete(
-            _db.users,
-          )..where((r) => r.id.equals(user.id))).go();
-        } catch (e) {
-          final msg = 'Gagal delete user ${user.fullName}: $e';
-          debugPrint(msg);
-          errors.add(msg);
+          await credentials?.deletePendingUserPassword(user.remoteId!);
         }
+        await (_db.delete(_db.users)..where((r) => r.id.equals(user.id))).go();
+        await credentials?.deleteUserCredentials(
+          email: user.email,
+          username: user.username,
+        );
+      } catch (e) {
+        _report(errors, 'Gagal delete user ${user.fullName}: $e');
       }
-    } catch (e) {
-      errors.add('Error preparing user sync: $e');
     }
     return errors;
   }
@@ -1952,153 +1586,233 @@ class SyncService {
     return 'Sync user $action untuk $userName ditunda: Edge Function admin-users belum tersedia';
   }
 
+  // The user table is tiny and server-side deletes are hard deletes, so this is
+  // a full mirror: it is the only way a removed account disappears (together
+  // with its offline login) from other devices.
   Future<List<String>> _pullUsers() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.users)
-                ..addColumns([_db.users.updatedAt.max()])
-                ..where(
-                  _db.users.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.users.updatedAt.max());
+      final remoteUsers = <Map<String, dynamic>>[];
+      for (var from = 0; ; from += _pageSize) {
+        final page = await _supabase!
+            .from('profiles')
+            .select()
+            .order('id', ascending: true)
+            .range(from, from + _pageSize - 1);
+        remoteUsers.addAll(page);
+        if (page.length < _pageSize) break;
+      }
 
-      while (true) {
-        var filterBuilder = _supabase!.from('profiles').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
+      for (final remote in remoteUsers) {
+        final remoteId = remote['id'] as String;
+        await _db.transaction(() async {
+          final local =
+              await (_db.select(_db.users)
+                    ..where((t) => t.remoteId.equals(remoteId))
+                    ..limit(1))
+                  .getSingleOrNull();
+          if (local != null && local.syncStatus != domain.SyncStatus.synced) {
+            return;
+          }
+          final companion = UsersCompanion(
+            remoteId: Value(remoteId),
+            email: Value(remote['email'] ?? ''),
+            username: Value(remote['username']),
+            fullName: Value(remote['full_name']),
+            role: Value(remote['role'] ?? 'viewer'),
+            syncStatus: const Value(domain.SyncStatus.synced),
+            updatedAt: Value(_parseDate(remote['updated_at'])),
           );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
-          final remoteId = remote['id'] as String;
-          final localRows = await (_db.select(
-            _db.users,
-          )..where((t) => t.remoteId.equals(remoteId))).get();
-          final local = localRows.isEmpty ? null : localRows.first;
-
           if (local == null) {
             await _db
                 .into(_db.users)
                 .insert(
-                  UsersCompanion(
-                    remoteId: Value(remoteId),
-                    email: Value(remote['email'] ?? ''),
-                    username: Value(remote['username']),
-                    fullName: Value(remote['full_name']),
-                    role: Value(remote['role'] ?? 'viewer'),
-                    syncStatus: Value(domain.SyncStatus.synced),
+                  companion.copyWith(
                     createdAt: Value(
-                      DateTime.tryParse(remote['created_at'] ?? '') ??
-                          DateTime.now(),
-                    ),
-                    updatedAt: Value(
-                      DateTime.tryParse(remote['updated_at'] ?? ''),
+                      _parseDate(remote['created_at']) ?? DateTime.now(),
                     ),
                   ),
                 );
-          } else if (local.syncStatus == domain.SyncStatus.synced) {
-            final remoteUpdatedAt = DateTime.tryParse(
-              remote['updated_at']?.toString() ?? '',
-            );
-            if (remoteUpdatedAt != null &&
-                (local.updatedAt == null ||
-                    remoteUpdatedAt.isAfter(local.updatedAt!))) {
-              await (_db.update(
-                _db.users,
-              )..where((t) => t.id.equals(local.id))).write(
-                UsersCompanion(
-                  email: Value(remote['email'] ?? ''),
-                  username: Value(remote['username']),
-                  fullName: Value(remote['full_name']),
-                  role: Value(remote['role'] ?? 'viewer'),
-                  syncStatus: Value(domain.SyncStatus.synced),
-                  updatedAt: Value(remoteUpdatedAt),
-                ),
-              );
-            }
+          } else {
+            await (_db.update(
+              _db.users,
+            )..where((t) => t.id.equals(local.id))).write(companion);
           }
-        }
+        });
+      }
 
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
+      final remoteIds = {for (final r in remoteUsers) r['id'] as String};
+      // Only trust the list for removals if it is demonstrably complete enough
+      // to contain the account asking for it.
+      if (!remoteIds.contains(_supabase.auth.currentUser?.id)) return errors;
+      final remoteEmails = {
+        for (final r in remoteUsers)
+          (r['email'] ?? '').toString().toLowerCase(),
+      };
+      for (final local in await _usersWithStatus(domain.SyncStatus.synced)) {
+        if (local.remoteId == null || remoteIds.contains(local.remoteId)) {
+          continue;
+        }
+        await (_db.delete(_db.users)..where((t) => t.id.equals(local.id))).go();
+        if (!remoteEmails.contains(local.email.toLowerCase())) {
+          await _authLocalDatasource?.deleteUserCredentials(
+            email: local.email,
+            username: local.username,
+          );
+        }
       }
     } catch (e) {
-      final msg = 'Gagal pull users: $e';
-      debugPrint(msg);
-      errors.add(msg);
+      _report(errors, 'Gagal pull users: $e');
     }
     return errors;
   }
+
+  // --- Audit Logs Sync ---
+
+  Future<List<String>> _pushAuditLogs() async {
+    final errors = <String>[];
+    final pending =
+        await (_db.select(_db.auditLogs)..where(
+              (t) => t.syncStatus.equals(domain.SyncStatus.pendingCreate.index),
+            ))
+            .get();
+
+    for (final log in pending) {
+      try {
+        // Persist the remote id BEFORE the insert so a retry after a lost
+        // response collides on it instead of duplicating the log.
+        final remoteId = log.remoteId ?? const Uuid().v4();
+        if (log.remoteId == null) {
+          await (_db.update(_db.auditLogs)..where((r) => r.id.equals(log.id)))
+              .write(AuditLogsCompanion(remoteId: Value(remoteId)));
+        }
+
+        // A plain insert on purpose. audit_logs is readable by admin/ketua
+        // only, and any ON CONFLICT clause makes Postgres demand read access
+        // too -- which would strand every other role's logs forever.
+        // created_by is deliberately NOT sent: the server stamps it from
+        // auth.uid() (unforgeable), which is the column auditors can trust.
+        try {
+          await _supabase!.from('audit_logs').insert({
+            'id': remoteId,
+            'user_id': log.userId,
+            'action': log.action,
+            'table_name': log.targetTable,
+            'record_id': log.recordId,
+            'description': log.description,
+            'created_at': _iso(log.createdAt),
+          });
+        } on PostgrestException catch (e) {
+          if (e.code != '23505') rethrow; // 23505: already uploaded
+        }
+
+        await (_db.update(
+          _db.auditLogs,
+        )..where((r) => r.id.equals(log.id))).write(
+          const AuditLogsCompanion(syncStatus: Value(domain.SyncStatus.synced)),
+        );
+      } catch (e) {
+        _report(errors, 'Gagal sync audit log ${log.id}: $e');
+      }
+    }
+    return errors;
+  }
+
+  Future<bool> _applyAuditLog(Map<String, dynamic> remote) {
+    return _db.transaction(() async {
+      final remoteId = remote['id'] as String;
+      final local =
+          await (_db.select(_db.auditLogs)
+                ..where((t) => t.remoteId.equals(remoteId))
+                ..limit(1))
+              .getSingleOrNull();
+      if (local != null) return true;
+      await _db
+          .into(_db.auditLogs)
+          .insert(
+            AuditLogsCompanion(
+              remoteId: Value(remoteId),
+              userId: Value(remote['user_id'] ?? ''),
+              action: Value(remote['action'] ?? ''),
+              targetTable: Value(remote['table_name']),
+              recordId: Value(remote['record_id']),
+              description: Value(remote['description']),
+              createdAt: Value(DateTime.parse(remote['created_at'])),
+              syncStatus: const Value(domain.SyncStatus.synced),
+            ),
+          );
+      return true;
+    });
+  }
+
+  Future<List<String>> _pullAuditLogs() async {
+    final errors = <String>[];
+    try {
+      try {
+        // received_at is when the SERVER got the row. created_at is when the
+        // action happened, so an entry uploaded days late would sit behind the
+        // watermark and never be downloaded.
+        await _pullChanges(
+          'audit_logs',
+          cursorColumn: 'received_at',
+          apply: _applyAuditLog,
+        );
+      } on PostgrestException catch (e) {
+        if (e.code != '42703') rethrow; // column missing: migration not applied
+        await _pullChanges(
+          'audit_logs',
+          cursorColumn: 'created_at',
+          apply: _applyAuditLog,
+        );
+      }
+    } catch (e) {
+      _report(errors, 'Gagal pull audit logs: $e');
+    }
+    return errors;
+  }
+
+  // --- Storage ---
 
   Future<String?> _uploadFile(String path, String bucket) async {
     final supabase = _supabase;
     if (supabase == null) return null;
 
-    // Use local filename which already contains timestamp from TransactionFormPage
-    // format: proof_{timestamp}_{basename}
-    // This ensures consistency and avoids duplicates on retry (with upsert)
     final userId = supabase.auth.currentUser?.id;
     if (userId == null) {
       debugPrint('Error: Cannot upload file without authenticated user');
       return null;
     }
 
-    final rawFileName = p.basename(path);
-    // Sanitize filename: replace spaces and non-ascii with underscores
-    final sanitizedFileName = rawFileName.replaceAll(
-      RegExp(r'[^a-zA-Z0-9._-]'),
-      '_',
-    );
+    // The local filename already carries a timestamp, so retries overwrite the
+    // same object instead of piling up duplicates.
+    final sanitizedFileName = p
+        .basename(path)
+        .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
     final fileName = '$userId/$sanitizedFileName';
 
     try {
       if (kIsWeb) {
-        // On Web, proof images are stored as Blob URLs or asset paths.
-        // NetworkAssetBundle only works for app-bundled assets, not filesystem
-        // paths. For web, we read the file bytes via html HttpRequest or
-        // skip if the path is a local filesystem path (not uploadable from web).
-        //
-        // If the path looks like a blob URL or data URL, try to fetch it.
-        // Otherwise, log a warning and return null (will be retried on next sync).
-        if (path.startsWith('blob:') || path.startsWith('data:')) {
-          // Blob/data URLs can be fetched via network
-          final bundle = NetworkAssetBundle(Uri.parse(path));
-          final data = await bundle.load(path);
-          final bytes = data.buffer.asUint8List();
-
-          await supabase.storage
-              .from(bucket)
-              .uploadBinary(
-                fileName,
-                bytes,
-                fileOptions: const FileOptions(upsert: true),
-              );
-          final publicUrl = supabase.storage.from(bucket).getPublicUrl(fileName);
-          return publicUrl;
+        // Only blob/data URLs are readable from a web context.
+        if (!path.startsWith('blob:') && !path.startsWith('data:')) {
+          debugPrint(
+            'Warning: Cannot upload local file from web context: $path',
+          );
+          return null;
         }
-        // Local filesystem paths are not accessible from web context.
-        debugPrint(
-          'Warning: Cannot upload local file from web context: $path',
-        );
-        return null;
+        final data = await NetworkAssetBundle(Uri.parse(path)).load(path);
+        await supabase.storage
+            .from(bucket)
+            .uploadBinary(
+              fileName,
+              data.buffer.asUint8List(),
+              fileOptions: const FileOptions(upsert: true),
+            );
       } else {
         final file = File(path);
         if (!await file.exists()) {
           debugPrint('File not found for upload: $path');
           return null;
         }
-
         await supabase.storage
             .from(bucket)
             .upload(
@@ -2106,26 +1820,11 @@ class SyncService {
               file,
               fileOptions: const FileOptions(upsert: true),
             );
-        final publicUrl = supabase.storage.from(bucket).getPublicUrl(fileName);
-        return publicUrl;
       }
+      return supabase.storage.from(bucket).getPublicUrl(fileName);
     } catch (e) {
       debugPrint('Error uploading file ($path) to bucket ($bucket): $e');
       rethrow;
     }
-  }
-
-  Future<void> _updateUserSynced(
-    int localId,
-    String remoteId,
-    String? updatedAt,
-  ) async {
-    await (_db.update(_db.users)..where((r) => r.id.equals(localId))).write(
-      UsersCompanion(
-        remoteId: Value(remoteId),
-        syncStatus: Value(domain.SyncStatus.synced),
-        updatedAt: Value(DateTime.tryParse(updatedAt ?? '')),
-      ),
-    );
   }
 }

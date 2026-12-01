@@ -89,6 +89,11 @@ String? _roleRedirect(String path) {
   return null;
 }
 
+// Edit/detail screens receive their record through `extra`, which is lost on a
+// web reload or a typed URL. Send those back to the list instead of crashing.
+GoRouterRedirect _requireExtra<T>(String fallback) =>
+    (context, state) => state.extra is T ? null : fallback;
+
 final GlobalKey<NavigatorState> _rootNavigatorKey = GlobalKey<NavigatorState>();
 final GlobalKey<NavigatorState> _shellNavigatorKey =
     GlobalKey<NavigatorState>();
@@ -173,6 +178,7 @@ final appRouter = GoRouter(
             GoRoute(
               path: 'edit',
               parentNavigatorKey: _rootNavigatorKey,
+              redirect: _requireExtra<Transaction>('/transactions'),
               builder: (context, state) {
                 final transaction = state.extra as Transaction;
                 return TransactionFormPage(transaction: transaction);
@@ -193,6 +199,7 @@ final appRouter = GoRouter(
             GoRoute(
               path: 'edit',
               parentNavigatorKey: _rootNavigatorKey,
+              redirect: _requireExtra<Activity>('/activities'),
               builder: (context, state) {
                 final activity = state.extra as Activity;
                 return ActivityFormPage(activity: activity);
@@ -218,6 +225,7 @@ final appRouter = GoRouter(
             GoRoute(
               path: 'participant/edit',
               parentNavigatorKey: _rootNavigatorKey,
+              redirect: _requireExtra<QurbanParticipant>('/qurban'),
               builder: (context, state) {
                 final participant = state.extra as QurbanParticipant;
                 return QurbanParticipantFormPage(participant: participant);
@@ -226,6 +234,7 @@ final appRouter = GoRouter(
             GoRoute(
               path: 'participant/detail',
               parentNavigatorKey: _rootNavigatorKey,
+              redirect: _requireExtra<QurbanParticipantProgress>('/qurban'),
               builder: (context, state) {
                 final progress = state.extra as QurbanParticipantProgress;
                 return QurbanParticipantDetailPage(progress: progress);
@@ -234,6 +243,7 @@ final appRouter = GoRouter(
             GoRoute(
               path: 'payment/add',
               parentNavigatorKey: _rootNavigatorKey,
+              redirect: _requireExtra<QurbanParticipant>('/qurban'),
               builder: (context, state) {
                 final participant = state.extra as QurbanParticipant;
                 return QurbanPaymentFormPage(participant: participant);
@@ -242,6 +252,7 @@ final appRouter = GoRouter(
             GoRoute(
               path: 'payment/edit',
               parentNavigatorKey: _rootNavigatorKey,
+              redirect: _requireExtra<QurbanPaymentFormArgs>('/qurban'),
               builder: (context, state) {
                 final args = state.extra as QurbanPaymentFormArgs;
                 return QurbanPaymentFormPage(

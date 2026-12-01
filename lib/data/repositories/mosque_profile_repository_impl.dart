@@ -17,18 +17,29 @@ class MosqueProfileRepositoryImpl implements MosqueProfileRepository {
   // Defensive: order + limit(1) instead of a throwing getSingleOrNull(), in
   // case a pre-fix duplicate row still exists on this device (see
   // saveProfile below for why there used to be a race that could create one).
-  Future<MosqueProfileEntity?> _getFirstRow() {
-    return (_db.select(_db.mosqueProfiles)
-          ..orderBy([(t) => OrderingTerm.asc(t.id)])
-          ..limit(1))
-        .getSingleOrNull();
+  Selectable<MosqueProfileEntity> _firstRowQuery() {
+    return _db.select(_db.mosqueProfiles)
+      ..orderBy([(t) => OrderingTerm.asc(t.id)])
+      ..limit(1);
   }
+
+  Future<MosqueProfileEntity?> _getFirstRow() =>
+      _firstRowQuery().getSingleOrNull();
 
   @override
   Future<domain.MosqueProfile?> getProfile() async {
     final row = await _getFirstRow();
-    if (row == null) return null;
+    return row == null ? null : _mapToDomain(row);
+  }
 
+  @override
+  Stream<domain.MosqueProfile?> watchProfile() {
+    return _firstRowQuery().watchSingleOrNull().map(
+      (row) => row == null ? null : _mapToDomain(row),
+    );
+  }
+
+  domain.MosqueProfile _mapToDomain(MosqueProfileEntity row) {
     // Logic to separate local path and remote URL stored in the same column
     String? localPath;
     String? remoteUrl;

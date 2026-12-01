@@ -20,6 +20,10 @@ class _AuditLogPageState extends State<AuditLogPage> {
   static const _displayCap = 300;
 
   final _searchController = TextEditingController();
+  // Created once: subscribing inside build() restarted the query (and flashed a
+  // spinner) on every keystroke.
+  late final Stream<List<AuditLog>> _logs = GetIt.I<AuditLogRepository>()
+      .watchLogs();
   String _query = '';
   String? _action; // null = all actions
 
@@ -49,13 +53,13 @@ class _AuditLogPageState extends State<AuditLogPage> {
 
         if (!isAdmin) {
           return Scaffold(
-            appBar: AppBar(title: const Text('Audit Logs')),
-            body: const Center(child: Text('Access Denied')),
+            appBar: AppBar(title: const Text('Log Audit')),
+            body: const Center(child: Text('Akses Ditolak')),
           );
         }
 
         return Scaffold(
-          appBar: AppBar(title: const Text('Audit Logs')),
+          appBar: AppBar(title: const Text('Log Audit')),
           body: Column(
             children: [
               Padding(
@@ -95,7 +99,7 @@ class _AuditLogPageState extends State<AuditLogPage> {
               ),
               Expanded(
                 child: StreamBuilder<List<AuditLog>>(
-                  stream: GetIt.I<AuditLogRepository>().watchLogs(),
+                  stream: _logs,
                   builder: (context, snapshot) {
                     if (snapshot.connectionState == ConnectionState.waiting) {
                       return const Center(child: CircularProgressIndicator());
@@ -119,7 +123,9 @@ class _AuditLogPageState extends State<AuditLogPage> {
 
                     final all = snapshot.data ?? [];
                     if (all.isEmpty) {
-                      return const Center(child: Text('No logs found'));
+                      return const Center(
+                        child: Text('Belum ada log audit'),
+                      );
                     }
 
                     final filtered = _filter(all);
@@ -174,7 +180,7 @@ class _AuditLogPageState extends State<AuditLogPage> {
   }
 
   Widget _buildLogTile(AuditLog log) {
-    final dateFormat = DateFormat('dd MMM yyyy HH:mm');
+    final dateFormat = DateFormat('dd MMM yyyy HH:mm', 'id');
     Color color;
     switch (log.action) {
       case 'CREATE':
@@ -197,13 +203,13 @@ class _AuditLogPageState extends State<AuditLogPage> {
           backgroundColor: color.withValues(alpha: 0.1),
           child: Icon(Icons.history, color: color),
         ),
-        title: Text(log.description ?? 'No Description'),
+        title: Text(log.description ?? 'Tanpa keterangan'),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const SizedBox(height: 4),
-            Text('User: ${log.userName ?? log.userId}'),
-            Text('Time: ${dateFormat.format(log.createdAt)}'),
+            Text('Pengguna: ${log.userName ?? log.userId}'),
+            Text('Waktu: ${dateFormat.format(log.createdAt)}'),
           ],
         ),
         isThreeLine: true,

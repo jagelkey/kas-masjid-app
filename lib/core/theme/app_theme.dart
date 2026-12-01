@@ -161,7 +161,10 @@ abstract final class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size.fromHeight(48),
+          // Not Size.fromHeight: that demands infinite width, which fails to
+          // lay out inside a Row and silently hid the qurban "Bayar" button.
+          // Full-width buttons get their width from their parent instead.
+          minimumSize: const Size(64, 48),
           backgroundColor: AppColors.primary,
           foregroundColor: Colors.white,
           textStyle: textTheme.labelLarge,

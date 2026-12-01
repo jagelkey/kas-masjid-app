@@ -4,9 +4,11 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
+import 'package:masjid_app/domain/entities/transaction.dart';
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:masjid_app/presentation/blocs/sync/sync_cubit.dart';
 import 'package:masjid_app/presentation/blocs/transaction/transaction_bloc.dart';
+import 'package:masjid_app/presentation/pages/transaction_list_page.dart';
 import 'package:masjid_app/presentation/widgets/app_components.dart';
 
 class DashboardPage extends StatelessWidget {
@@ -223,7 +225,17 @@ class DashboardPage extends StatelessWidget {
                       color: Colors.white,
                     );
                   }
-                  if (!syncState.isSuccess) {
+                  if (context.watch<AuthBloc>().state is AuthOffline) {
+                    return const AppStatusPill(
+                      label: 'OFFLINE',
+                      icon: Icons.cloud_off_rounded,
+                      color: AppColors.gold,
+                    );
+                  }
+                  final hasPending = state.transactions.any(
+                    (t) => t.syncStatus != SyncStatus.synced,
+                  );
+                  if (!syncState.isSuccess || hasPending) {
                     return const AppStatusPill(
                       label: 'ANTRI',
                       icon: Icons.cloud_queue_rounded,
@@ -416,13 +428,14 @@ class DashboardPage extends StatelessWidget {
   Widget _buildExpenseInsight(BuildContext context, TransactionLoaded state) {
     final now = DateTime.now();
     final startOfMonth = DateTime(now.year, now.month);
-    final endOfMonth = DateTime(now.year, now.month + 1);
+    // Same window as the "Pengeluaran" total above: month start to end of today.
+    final startOfTomorrow = DateTime(now.year, now.month, now.day + 1);
     final totals = <String, double>{};
 
     for (final transaction in state.transactions) {
       if (transaction.type.name != 'expense') continue;
       if (transaction.date.isBefore(startOfMonth) ||
-          !transaction.date.isBefore(endOfMonth)) {
+          !transaction.date.isBefore(startOfTomorrow)) {
         continue;
       }
       totals.update(
@@ -560,8 +573,153 @@ class DashboardPage extends StatelessWidget {
                 fontWeight: FontWeight.w800,
               ),
             ),
+            onTap: () {
+              final authState = context.read<AuthBloc>().state;
+              var canManage = false;
+              if (authState is Authenticated) {
+                canManage = authState.role.canManageTransactions;
+              } else if (authState is AuthOffline) {
+                canManage = authState.role.canManageTransactions;
+              }
+              _showTransactionOptions(context, transaction, canManage);
+            },
           );
         },
+      ),
+    );
+  }
+
+  void _showTransactionOptions(
+    BuildContext context,
+    Transaction transaction,
+    bool canManage,
+  ) {
+    if (transaction.source == TransactionSource.qurban) {
+      showModalBottomSheet(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Wrap(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.volunteer_activism),
+                title: const Text('Transaksi Iuran Qurban'),
+                subtitle: Text(
+                  transaction.description ??
+                      'Edit dan hapus lewat detail peserta qurban',
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.open_in_new),
+                title: const Text('Buka Menu Qurban'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  context.go('/qurban');
+                },
+              ),
+              if (transaction.proofUrls.isNotEmpty ||
+                  transaction.proofPaths.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.image, color: Colors.green),
+                  title: const Text('Lihat Bukti Transaksi'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showProofDialog(context, transaction);
+                  },
+                ),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            if (transaction.description != null &&
+                transaction.description!.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.notes_rounded),
+                title: Text(transaction.category),
+                subtitle: Text(transaction.description!),
+              ),
+            if (canManage)
+              ListTile(
+                leading: const Icon(Icons.edit, color: Colors.blue),
+                title: const Text('Edit Transaksi'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  context.push('/transactions/edit', extra: transaction);
+                },
+              ),
+            if (transaction.proofUrls.isNotEmpty ||
+                transaction.proofPaths.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.image, color: Colors.green),
+                title: const Text('Lihat Bukti Transaksi'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showProofDialog(context, transaction);
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.receipt_long_rounded),
+              title: const Text('Buka Daftar Transaksi'),
+              onTap: () {
+                Navigator.pop(ctx);
+                context.go('/transactions');
+              },
+            ),
+            if (canManage)
+              ListTile(
+                leading: const Icon(Icons.delete, color: Colors.red),
+                title: const Text(
+                  'Hapus Transaksi',
+                  style: TextStyle(color: Colors.red),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _confirmDelete(context, transaction);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showProofDialog(BuildContext context, Transaction transaction) {
+    showDialog(
+      context: context,
+      builder: (ctx) => ProofGalleryDialog(transaction: transaction),
+    );
+  }
+
+  void _confirmDelete(BuildContext context, Transaction transaction) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Transaksi'),
+        content: const Text('Apakah Anda yakin ingin menghapus transaksi ini?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          TextButton(
+            onPressed: () {
+              if (transaction.id != null) {
+                context.read<TransactionBloc>().add(
+                  DeleteTransactionEvent(transaction.id!),
+                );
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('Hapus', style: TextStyle(color: Colors.red)),
+          ),
+        ],
       ),
     );
   }

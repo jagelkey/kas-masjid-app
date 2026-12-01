@@ -184,23 +184,26 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       return;
     }
 
+    // An empty password field means "don't change it".
+    final newPassword = (event.password?.isEmpty ?? true)
+        ? null
+        : event.password;
+
     // Validate password strength if provided
-    if (event.password != null && event.password!.isNotEmpty) {
-      if (event.password!.length < 6) {
-        emit(const AuthError('Password minimal 6 karakter'));
-        add(CheckAuthStatus());
-        return;
-      }
+    if (newPassword != null && newPassword.length < 6) {
+      emit(const AuthError('Password minimal 6 karakter'));
+      add(CheckAuthStatus());
+      return;
     }
 
     // Normalize inputs
-    final newEmail = event.email?.trim().toLowerCase();
+    var newEmail = event.email?.trim().toLowerCase();
     final newUsername = event.username?.trim().toLowerCase();
     final newFullName = event.fullName?.trim();
 
     // Validate inputs
     if (newEmail != null &&
-        !RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(newEmail)) {
+        !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(newEmail)) {
       emit(const AuthError('Format email tidak valid'));
       add(CheckAuthStatus());
       return;
@@ -265,21 +268,44 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       }
     }
 
-    // Track what needs to be updated
+    final emailChanged =
+        newEmail != null && newEmail != currentEmail.toLowerCase();
+    final neverUploaded = currentUserEntity?.syncStatus == 1;
+
+    // Email and password of a server account live in Supabase Auth. Changing
+    // them only on this device would leave online login on the old values.
+    if (currentState is AuthOffline &&
+        !neverUploaded &&
+        (emailChanged || newPassword != null)) {
+      emit(
+        const AuthError(
+          'Mengubah email atau password membutuhkan login online',
+        ),
+      );
+      add(CheckAuthStatus());
+      return;
+    }
+
+    var emailAwaitingConfirmation = false;
 
     // 1. Supabase Update (if online and authenticated)
     if (_supabase != null && currentState is Authenticated) {
       try {
         // Update auth user (email and password)
         final authUpdates = UserAttributes(
-          email: newEmail != null && newEmail != currentEmail.toLowerCase()
-              ? newEmail
-              : null,
-          password: event.password,
+          email: emailChanged ? newEmail : null,
+          password: newPassword,
         );
 
         if (authUpdates.email != null || authUpdates.password != null) {
-          await _supabase!.auth.updateUser(authUpdates);
+          final response = await _supabase!.auth.updateUser(authUpdates);
+          // With "Confirm email" on, the address does not change until the
+          // user clicks the link, so it must not be saved anywhere yet.
+          if (emailChanged &&
+              response.user?.email?.toLowerCase() != newEmail) {
+            emailAwaitingConfirmation = true;
+            newEmail = null;
+          }
         }
 
         // Update user metadata
@@ -356,10 +382,14 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         newEmail: newEmail,
         newUsername: newUsername,
         newFullName: newFullName,
-        newPassword: event.password,
+        newPassword: newPassword,
         role: currentRole.toString().split('.').last,
         userId: userId,
       );
+      // The account will be created server-side from this stored password.
+      if (neverUploaded && newPassword != null) {
+        await _localDatasource.savePendingUserPassword(userId, newPassword);
+      }
     } catch (e) {
       debugPrint('Error updating local auth datasource: $e');
       emit(AuthError('Gagal update kredensial lokal: ${e.toString()}'));
@@ -367,7 +397,13 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       return;
     }
 
-    emit(const AuthSuccess('Profil berhasil diperbarui'));
+    emit(
+      AuthSuccess(
+        emailAwaitingConfirmation
+            ? 'Profil disimpan. Cek inbox untuk mengonfirmasi email baru.'
+            : 'Profil berhasil diperbarui',
+      ),
+    );
     add(CheckAuthStatus());
   }
 
@@ -493,16 +529,19 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       }
 
       // Save to Users Table (Local DB)
-      await _userRepository.addUser(
-        domain.UserEntity(
-          remoteId: user?.id ?? userId,
-          email: normalizedEmail,
-          username: normalizedUsername,
-          fullName: event.name,
-          role: role.toString().split('.').last,
-          syncStatus: user != null ? 0 : 1, // 0 if synced, 1 if pending
-        ),
+      final localRow = domain.UserEntity(
+        remoteId: userId,
+        email: normalizedEmail,
+        username: normalizedUsername,
+        fullName: event.name,
+        role: role.toString().split('.').last,
+        syncStatus: user != null ? 0 : 1, // 0 if synced, 1 if pending
       );
+      if (user != null) {
+        await _userRepository.cacheRemoteUser(localRow);
+      } else {
+        await _userRepository.addUser(localRow);
+      }
 
       // 3. Emit Authenticated
       if (user != null) {
@@ -633,6 +672,8 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         // Supabase secara default membutuhkan email.
       }
 
+      var rejectedByServer = false;
+
       // Try Online Login
       if (_supabase != null && resolvedEmail != null) {
         try {
@@ -648,9 +689,8 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         } catch (e) {
           // If login fails (maybe user doesn't exist on Supabase yet),
           // Check if it's a valid local user, and if so, MIGRATE them.
-          if (e.toString().contains('Invalid login credentials') ||
-              e.toString().contains('Email not confirmed')) {
-            // Fallback to local verification
+          if (e.toString().contains('Invalid login credentials')) {
+            rejectedByServer = true;
           } else {
             debugPrint('Login error: $e');
           }
@@ -658,10 +698,21 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       }
 
       // If Supabase login failed or not configured, try Local Verification
-      final localUser = await _localDatasource.verifyCredentials(
-        event.identifier,
+      var localUser = await _localDatasource.verifyCredentials(
+        identifier,
         event.password,
       );
+
+      // The server said no. A cached password may only override that for an
+      // account the server has never heard of -- otherwise a changed or
+      // revoked password would keep working on this device forever.
+      if (rejectedByServer && localUser != null) {
+        final row = await _userRepository.getUserByEmail(localUser.email);
+        if (row?.syncStatus != 1) {
+          emit(const AuthError('Email/username atau password salah'));
+          return;
+        }
+      }
 
       if (localUser != null) {
         // We intentionally do NOT self-signUp offline-provisioned accounts on
@@ -710,53 +761,16 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     );
 
     // Sync User to Local DB
-    final existingUser = await _userRepository.getUserByRemoteId(user.id);
-    if (existingUser == null) {
-      // Check by email/username if remoteId mismatch (legacy handling)
-      final legacyUser = await _userRepository.getUserByUsername(
-        username ?? '',
-      );
-
-      if (legacyUser != null) {
-        await _userRepository.updateUser(
-          legacyUser.copyWith(remoteId: user.id, syncStatus: 0),
-        );
-      } else {
-        await _userRepository.addUser(
-          domain.UserEntity(
-            remoteId: user.id,
-            email: user.email!,
-            username: username,
-            fullName: user.userMetadata?['full_name'] as String?,
-            role: role.toString().split('.').last,
-            syncStatus: 0,
-          ),
-        );
-      }
-    } else if (existingUser.syncStatus == 2) {
-      // Preserve an offline profile edit that hasn't synced yet (pendingUpdate):
-      // overwriting it with the server's stale values here would lose it. Only
-      // refresh the server-authoritative role + remoteId; keep the edited
-      // fields and the pending status so the sync engine pushes them up.
-      await _userRepository.updateUser(
-        existingUser.copyWith(
-          remoteId: user.id,
-          role: role.toString().split('.').last,
-        ),
-      );
-    } else {
-      await _userRepository.updateUser(
-        domain.UserEntity(
-          id: existingUser.id,
-          remoteId: user.id,
-          email: user.email!,
-          username: username ?? existingUser.username,
-          fullName: user.userMetadata?['full_name'] as String?,
-          role: role.toString().split('.').last,
-          syncStatus: 0,
-        ),
-      );
-    }
+    await _userRepository.cacheRemoteUser(
+      domain.UserEntity(
+        remoteId: user.id,
+        email: user.email!,
+        username: username,
+        fullName: user.userMetadata?['full_name'] as String?,
+        role: role.toString().split('.').last,
+        syncStatus: 0,
+      ),
+    );
 
     globalAuthNotifier.setOffline(false);
     globalAuthNotifier.setRole(role);
@@ -829,13 +843,20 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
   ) async {
     globalAuthNotifier.setOffline(false);
     globalAuthNotifier.setRole(null);
+    // Separate try blocks: signOut() needs the network, and its failure must
+    // not leave the "last logged in" pointer behind (the next start would sign
+    // the user straight back in).
     try {
-      if (_supabase != null) {
-        await _supabase!.auth.signOut();
-      }
+      await _supabase?.auth.signOut();
+    } catch (e) {
+      debugPrint('Sign out failed: $e');
+    }
+    try {
       await _localDatasource.clearCredentials();
-      // Jangan panggil await _appDatabase.clearAllData(); karena akan menghapus semua data transaksi dan aktivitas
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('Clearing local session failed: $e');
+    }
+    // Jangan panggil clearAllData(): data kas dan kegiatan harus tetap ada.
     emit(Unauthenticated());
   }
 }

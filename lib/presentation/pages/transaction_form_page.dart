@@ -84,27 +84,13 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
     super.dispose();
   }
 
-  Future<bool> _checkPermission(Permission permission) async {
-    final status = await permission.status;
-    if (status.isGranted) {
-      return true;
-    }
-
-    // Special case for Android 13+ gallery permissions
-    if (Platform.isAndroid &&
-        permission == Permission.storage &&
-        await Permission.photos.status.isGranted) {
-      return true;
-    }
-
-    final result = await permission.request();
+  // Only the Android camera needs asking: CAMERA is declared in the manifest,
+  // so it must be granted before the camera intent works. The gallery uses the
+  // system photo picker (no permission), and iOS prompts by itself. Requesting
+  // "storage" is always refused on Android 13+, which used to block the gallery.
+  Future<bool> _ensureCameraPermission() async {
+    final result = await Permission.camera.request();
     if (result.isGranted) {
-      return true;
-    }
-
-    if (Platform.isAndroid &&
-        permission == Permission.storage &&
-        await Permission.photos.request().isGranted) {
       return true;
     }
 
@@ -115,7 +101,7 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
           builder: (context) => AlertDialog(
             title: const Text('Izin Diperlukan'),
             content: const Text(
-              'Aplikasi membutuhkan izin akses kamera/galeri untuk mengupload bukti transaksi. Silakan aktifkan di pengaturan.',
+              'Aplikasi membutuhkan izin akses kamera untuk memotret bukti transaksi. Silakan aktifkan di pengaturan.',
             ),
             actions: [
               TextButton(
@@ -148,12 +134,8 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
       return;
     }
 
-    if (!kIsWeb) {
-      final permission = source == ImageSource.camera
-          ? Permission.camera
-          : Permission.storage;
-
-      if (!await _checkPermission(permission)) {
+    if (!kIsWeb && Platform.isAndroid && source == ImageSource.camera) {
+      if (!await _ensureCameraPermission()) {
         return;
       }
     }
@@ -495,9 +477,15 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
                     prefixIcon: Icon(Icons.category),
                   ),
                   items:
-                      (_type == TransactionType.income
-                              ? _incomeCategories
-                              : _expenseCategories)
+                      {
+                            ...(_type == TransactionType.income
+                                ? _incomeCategories
+                                : _expenseCategories),
+                            // A record created elsewhere may carry a category
+                            // this list doesn't know; the dropdown asserts if
+                            // its value isn't among the items.
+                            ?_selectedCategory,
+                          }
                           .map(
                             (category) => DropdownMenuItem<String>(
                               value: category,

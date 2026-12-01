@@ -169,11 +169,12 @@ class _QurbanPaymentFormPageState extends State<QurbanPaymentFormPage> {
   }
 
   Future<void> _pickPaymentDate() async {
+    final now = DateTime.now();
     final picked = await showDatePicker(
       context: context,
-      initialDate: _paymentDate,
+      initialDate: _paymentDate.isAfter(now) ? now : _paymentDate,
       firstDate: DateTime(2020),
-      lastDate: DateTime(2035),
+      lastDate: now,
     );
     if (picked != null) {
       setState(() => _paymentDate = picked);
@@ -181,6 +182,7 @@ class _QurbanPaymentFormPageState extends State<QurbanPaymentFormPage> {
   }
 
   void _submit() {
+    if (_submitted) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() => _submitted = true);
 

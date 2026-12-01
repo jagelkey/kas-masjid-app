@@ -36,6 +36,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
     final controller = StreamController<List<QurbanParticipantProgress>>();
     StreamSubscription? participantSub;
     StreamSubscription? paymentSub;
+    StreamSubscription? packageSub;
     var closed = false;
 
     Future<void> emitProgress() async {
@@ -52,11 +53,17 @@ class QurbanRepositoryImpl implements QurbanRepository {
           .select(_db.qurbanPayments)
           .watch()
           .listen((_) => emitProgress(), onError: controller.addError);
+      // Packages arriving from a sync must refresh the screen too.
+      packageSub = _db
+          .select(_db.qurbanPackages)
+          .watch()
+          .listen((_) => emitProgress(), onError: controller.addError);
     };
     controller.onCancel = () async {
       closed = true;
       await participantSub?.cancel();
       await paymentSub?.cancel();
+      await packageSub?.cancel();
     };
 
     return controller.stream;
@@ -152,8 +159,10 @@ class QurbanRepositoryImpl implements QurbanRepository {
 
   @override
   Future<void> addPackage(QurbanPackage package) async {
+    _requirePositive(package.monthlyAmount, 'Nominal paket');
     final remoteId = package.remoteId ?? _uuid.v4();
     await _db.transaction(() async {
+      await _requireUniquePackageName(package.name);
       await _db
           .into(_db.qurbanPackages)
           .insert(
@@ -180,8 +189,10 @@ class QurbanRepositoryImpl implements QurbanRepository {
       _db.qurbanPackages,
     )..where((t) => t.id.equals(package.id!))).getSingleOrNull();
     if (existing == null) return;
+    _requirePositive(package.monthlyAmount, 'Nominal paket');
 
     await _db.transaction(() async {
+      await _requireUniquePackageName(package.name, exceptId: package.id);
       await (_db.update(
         _db.qurbanPackages,
       )..where((t) => t.id.equals(package.id!))).write(
@@ -236,6 +247,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
 
   @override
   Future<void> addParticipant(QurbanParticipant participant) async {
+    _requirePositive(participant.monthlyAmount, 'Nominal cicilan');
     await _db.transaction(() async {
       await _db
           .into(_db.qurbanParticipants)
@@ -267,6 +279,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       _db.qurbanParticipants,
     )..where((t) => t.id.equals(participant.id!))).getSingleOrNull();
     if (existing == null) return;
+    _requirePositive(participant.monthlyAmount, 'Nominal cicilan');
 
     await _db.transaction(() async {
       await (_db.update(
@@ -339,6 +352,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
 
   @override
   Future<void> addPayment(QurbanPayment payment) async {
+    _requirePositive(payment.amount, 'Nominal pembayaran');
     await _db.transaction(() async {
       final participant = await _getParticipantOrThrow(payment.participantId);
 
@@ -357,7 +371,15 @@ class QurbanRepositoryImpl implements QurbanRepository {
         payment.paymentDate.month,
         payment.paymentDate.day,
       );
-      final endOfDay = startOfDay.add(const Duration(days: 1));
+      final endOfDay = DateTime(
+        payment.paymentDate.year,
+        payment.paymentDate.month,
+        payment.paymentDate.day,
+        23,
+        59,
+        59,
+        999,
+      );
       final existingPayments = await (_db.select(_db.qurbanPayments)
             ..where((t) => t.participantId.equals(payment.participantId))
             ..where((t) => t.amount.equals(payment.amount))
@@ -423,6 +445,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
   @override
   Future<void> updatePayment(QurbanPayment payment) async {
     if (payment.id == null) return;
+    _requirePositive(payment.amount, 'Nominal pembayaran');
 
     await _db.transaction(() async {
       final existing = await (_db.select(
@@ -597,6 +620,26 @@ class QurbanRepositoryImpl implements QurbanRepository {
       throw Exception('Peserta qurban tidak ditemukan');
     }
     return participant;
+  }
+
+  // The server enforces both rules (CHECK constraint, unique index); a row that
+  // breaks them locally would fail on every sync forever.
+  void _requirePositive(double amount, String label) {
+    if (!amount.isFinite || amount <= 0) {
+      throw Exception('$label harus lebih dari 0');
+    }
+  }
+
+  Future<void> _requireUniquePackageName(String name, {int? exceptId}) async {
+    final normalized = name.trim().toLowerCase();
+    if (normalized.isEmpty) {
+      throw Exception('Nama paket tidak boleh kosong');
+    }
+    final packages = await getPackages();
+    final taken = packages.any(
+      (p) => p.id != exceptId && p.name.trim().toLowerCase() == normalized,
+    );
+    if (taken) throw Exception('Nama paket sudah dipakai');
   }
 
   tx_domain.SyncStatus _nextSyncStatus(tx_domain.SyncStatus current) {
