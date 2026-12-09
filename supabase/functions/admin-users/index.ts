@@ -32,6 +32,61 @@ function jsonResponse(body: Record<string, unknown>, status = 200) {
   });
 }
 
+const LAST_ADMIN_MESSAGE =
+  "Tidak bisa menghapus atau menurunkan admin terakhir masjid";
+
+// Errors from supabase-js are not always `instanceof Error` (PostgrestError
+// is a plain object in some versions), so read `.message` structurally.
+function errorMessage(error: unknown): string {
+  if (error && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.length > 0) return message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+// Maps a DB/Auth error to a client-facing status. Business-rule violations
+// raised by triggers (last-admin guard) and duplicate accounts are the
+// caller's problem (409), not a server fault (500).
+function errorStatus(message: string): number {
+  const lower = message.toLowerCase();
+  if (lower.includes("admin terakhir")) return 409;
+  if (
+    lower.includes("already been registered") ||
+    lower.includes("already registered") ||
+    lower.includes("already exists") ||
+    lower.includes("duplicate key")
+  ) {
+    return 409;
+  }
+  return 500;
+}
+
+// Defense in depth for the profiles_prevent_last_admin_removal trigger:
+// refuse up front so we never half-apply an update (auth attributes changed,
+// then the profiles role update rejected by the trigger).
+async function isLastAdmin(
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  userId: string,
+): Promise<boolean> {
+  const { data: target, error: targetError } = await admin
+    .from("profiles")
+    .select("role")
+    .eq("id", userId)
+    .maybeSingle();
+  if (targetError) throw targetError;
+  if ((target?.role ?? "") !== "admin") return false;
+
+  const { count, error: countError } = await admin
+    .from("profiles")
+    .select("id", { count: "exact", head: true })
+    .eq("role", "admin")
+    .neq("id", userId);
+  if (countError) throw countError;
+  return (count ?? 0) === 0;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -111,6 +166,10 @@ serve(async (req) => {
         email: body.email,
         password: body.password,
         email_confirm: true,
+        // handle_new_user() rejects every signup once an admin exists unless
+        // the account was provisioned by an admin. app_metadata can only be
+        // set with the service role, so clients cannot forge this flag.
+        app_metadata: { provisioned_by_admin: true },
         user_metadata: {
           full_name: body.full_name,
           username: body.username,
@@ -158,6 +217,10 @@ serve(async (req) => {
             403,
           );
         }
+      }
+
+      if (role !== "admin" && (await isLastAdmin(admin, body.user_id))) {
+        return jsonResponse({ success: false, error: LAST_ADMIN_MESSAGE }, 409);
       }
 
       const attributes: Record<string, unknown> = {
@@ -216,7 +279,17 @@ serve(async (req) => {
         }
       }
 
-      await admin.from("profiles").delete().eq("id", body.user_id);
+      if (await isLastAdmin(admin, body.user_id)) {
+        return jsonResponse({ success: false, error: LAST_ADMIN_MESSAGE }, 409);
+      }
+
+      // Check the profile delete: the last-admin trigger raises here, and
+      // ignoring it went on to delete the auth account anyway.
+      const { error: profileDeleteError } = await admin
+        .from("profiles")
+        .delete()
+        .eq("id", body.user_id);
+      if (profileDeleteError) throw profileDeleteError;
       const { error } = await admin.auth.admin.deleteUser(body.user_id);
       if (error && !error.message.toLowerCase().includes("not found")) {
         throw error;
@@ -227,7 +300,7 @@ serve(async (req) => {
 
     return jsonResponse({ success: false, error: "Unknown action" }, 400);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return jsonResponse({ success: false, error: message }, 500);
+    const message = errorMessage(error);
+    return jsonResponse({ success: false, error: message }, errorStatus(message));
   }
 });

@@ -38,14 +38,50 @@ class _QurbanPaymentFormPageState extends State<QurbanPaymentFormPage> {
   void initState() {
     super.initState();
     final payment = widget.payment;
+    var initialAmount = payment?.amount ?? widget.participant.monthlyAmount;
+    if (payment == null) {
+      // Don't prefill a full installment when less than that is left -- it
+      // would be rejected as an overpayment on save.
+      final maxAllowed = _maxAllowedAmount(context.read<QurbanBloc>().state);
+      if (maxAllowed != null && maxAllowed > 0 && maxAllowed < initialAmount) {
+        initialAmount = maxAllowed.floorToDouble();
+      }
+    }
     _amountController = TextEditingController(
-      text: (payment?.amount ?? widget.participant.monthlyAmount)
-          .toStringAsFixed(0),
+      text: initialAmount.toStringAsFixed(0),
     );
     _noteController = TextEditingController(text: payment?.note ?? '');
     final now = DateTime.now();
     _paymentDate =
         payment?.paymentDate ?? DateTime(now.year, now.month, now.day);
+  }
+
+  static final _rupiah = NumberFormat.currency(
+    locale: 'id',
+    symbol: 'Rp ',
+    decimalDigits: 0,
+  );
+
+  /// Remaining balance this payment may cover: target minus everything
+  /// already paid, not counting this payment's old amount when editing.
+  /// Mirrors QurbanRepositoryImpl._ensureWithinRemaining. Null when the
+  /// participant's progress isn't loaded (the repository still enforces it).
+  double? _maxAllowedAmount(QurbanState state) {
+    if (state is! QurbanLoaded) return null;
+    final id = widget.participant.id;
+    QurbanParticipantProgress? progress;
+    for (final p in state.progress) {
+      if (p.participant.id == id) {
+        progress = p;
+        break;
+      }
+    }
+    if (progress == null) return null;
+    final editingId = widget.payment?.id;
+    final paidExcludingThis = progress.payments
+        .where((p) => editingId == null || p.id != editingId)
+        .fold<double>(0, (sum, p) => sum + p.amount);
+    return progress.targetAmount - paidExcludingThis;
   }
 
   @override
@@ -90,8 +126,20 @@ class _QurbanPaymentFormPageState extends State<QurbanPaymentFormPage> {
                   child: ListTile(
                     leading: const Icon(Icons.person_outline),
                     title: Text(widget.participant.name),
-                    subtitle: Text(
-                      'Cicilan ${NumberFormat.currency(locale: 'id', symbol: 'Rp ', decimalDigits: 0).format(widget.participant.monthlyAmount)}/bulan',
+                    subtitle: Builder(
+                      builder: (context) {
+                        final maxAllowed = _maxAllowedAmount(
+                          context.watch<QurbanBloc>().state,
+                        );
+                        final cicilan =
+                            'Cicilan ${_rupiah.format(widget.participant.monthlyAmount)}/bulan';
+                        return Text(
+                          maxAllowed == null
+                              ? cicilan
+                              : '$cicilan\nSisa tagihan: '
+                                    '${_rupiah.format(maxAllowed < 0 ? 0 : maxAllowed)}',
+                        );
+                      },
                     ),
                   ),
                 ),
@@ -112,6 +160,16 @@ class _QurbanPaymentFormPageState extends State<QurbanPaymentFormPage> {
                     }
                     if (amount > 1000000000) {
                       return 'Nominal terlalu besar, periksa kembali angkanya';
+                    }
+                    final maxAllowed = _maxAllowedAmount(
+                      context.read<QurbanBloc>().state,
+                    );
+                    if (maxAllowed != null && amount > maxAllowed + 0.005) {
+                      if (maxAllowed <= 0.005) {
+                        return 'Peserta sudah lunas';
+                      }
+                      return 'Melebihi sisa tagihan '
+                          '(sisa ${_rupiah.format(maxAllowed)})';
                     }
                     return null;
                   },

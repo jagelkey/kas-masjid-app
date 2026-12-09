@@ -27,8 +27,19 @@ class MosqueProfileRepositoryImpl implements MosqueProfileRepository {
   @override
   Future<domain.MosqueProfile?> getProfile() async {
     final row = await _getFirstRow();
-    if (row == null) return null;
+    return row == null ? null : _mapRow(row);
+  }
 
+  @override
+  Stream<domain.MosqueProfile?> watchProfile() {
+    return (_db.select(_db.mosqueProfiles)
+          ..orderBy([(t) => OrderingTerm.asc(t.id)])
+          ..limit(1))
+        .watchSingleOrNull()
+        .map((row) => row == null ? null : _mapRow(row));
+  }
+
+  domain.MosqueProfile _mapRow(MosqueProfileEntity row) {
     // Logic to separate local path and remote URL stored in the same column
     String? localPath;
     String? remoteUrl;
@@ -81,7 +92,14 @@ class MosqueProfileRepositoryImpl implements MosqueProfileRepository {
           MosqueProfilesCompanion(
             name: Value(profile.name),
             address: Value(profile.address),
-            logoPath: Value(pathOrUrl),
+            // No logo on the incoming profile means the caller didn't touch
+            // the logo (no screen can remove one) -- e.g. the settings dialog
+            // editing a stale placeholder profile loaded before the first
+            // sync. Writing null here used to wipe the logo locally and, on
+            // the next push, on the server. Keep the stored value instead.
+            logoPath: pathOrUrl == null
+                ? const Value.absent()
+                : Value(pathOrUrl),
             syncStatus: Value(nextStatus),
             updatedAt: Value(DateTime.now()),
           ),

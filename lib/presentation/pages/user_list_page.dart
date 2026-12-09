@@ -23,6 +23,47 @@ class _UserListPageState extends State<UserListPage> {
   final _userRepository = GetIt.I<UserRepository>();
   final _authLocalDatasource = GetIt.I<AuthLocalDatasource>();
 
+  /// Role of the signed-in user operating this screen.
+  UserRole? _actorRole() {
+    final authState = context.read<AuthBloc>().state;
+    if (authState is Authenticated) return authState.role;
+    if (authState is AuthOffline) return authState.role;
+    return null;
+  }
+
+  /// Server id of the signed-in user operating this screen.
+  String? _actorId() {
+    final authState = context.read<AuthBloc>().state;
+    if (authState is Authenticated) return authState.user.id;
+    if (authState is AuthOffline) return authState.user.id;
+    return null;
+  }
+
+  bool get _actorIsAdmin => _actorRole() == UserRole.admin;
+
+  bool _isSelf(UserEntity user) {
+    final actorId = _actorId();
+    return actorId != null && user.remoteId == actorId;
+  }
+
+  /// Only an admin may grant, edit or remove an admin account; the
+  /// admin-users Edge Function rejects these for a ketua anyway, so offering
+  /// them only produced confusing server errors (or offline edits that could
+  /// never sync).
+  bool _canManage(UserEntity user, {bool? actorIsAdmin}) =>
+      user.role != 'admin' || (actorIsAdmin ?? _actorIsAdmin);
+
+  List<DropdownMenuItem<String>> _roleItems({required bool includeAdmin}) {
+    return [
+      if (includeAdmin)
+        const DropdownMenuItem(value: 'admin', child: Text('Admin')),
+      const DropdownMenuItem(value: 'ketua', child: Text('Ketua')),
+      const DropdownMenuItem(value: 'bendahara', child: Text('Bendahara')),
+      const DropdownMenuItem(value: 'sekretaris', child: Text('Sekretaris')),
+      const DropdownMenuItem(value: 'viewer', child: Text('Viewer')),
+    ];
+  }
+
   AdminUserService _adminUserService() {
     try {
       return AdminUserService(Supabase.instance.client);
@@ -38,6 +79,11 @@ class _UserListPageState extends State<UserListPage> {
         final isAdmin =
             (authState is Authenticated && authState.role.canManageSettings) ||
             (authState is AuthOffline && authState.role.canManageSettings);
+        final UserRole? actorRole = authState is Authenticated
+            ? authState.role
+            : authState is AuthOffline
+            ? authState.role
+            : null;
 
         if (!isAdmin) {
           return Scaffold(
@@ -88,7 +134,10 @@ class _UserListPageState extends State<UserListPage> {
                 itemCount: users.length,
                 itemBuilder: (context, index) {
                   final user = users[index];
-                  return _buildUserTile(user);
+                  return _buildUserTile(
+                    user,
+                    actorIsAdmin: actorRole == UserRole.admin,
+                  );
                 },
               );
             },
@@ -110,6 +159,7 @@ class _UserListPageState extends State<UserListPage> {
     String selectedRole = 'viewer';
     bool obscurePassword = true;
     final formKey = GlobalKey<FormState>();
+    final canGrantAdmin = _actorIsAdmin;
 
     showDialog(
       context: context,
@@ -151,7 +201,9 @@ class _UserListPageState extends State<UserListPage> {
                         if (value.trim().length < 3) {
                           return 'Username minimal 3 karakter';
                         }
-                        if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(value.trim())) {
+                        if (!RegExp(
+                          r'^[a-zA-Z0-9_]+$',
+                        ).hasMatch(value.trim())) {
                           return 'Username hanya huruf, angka, underscore';
                         }
                         return null;
@@ -167,7 +219,9 @@ class _UserListPageState extends State<UserListPage> {
                         if (value == null || value.trim().isEmpty) {
                           return 'Email wajib diisi';
                         }
-                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim())) {
+                        if (!RegExp(
+                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                        ).hasMatch(value.trim())) {
                           return 'Format email tidak valid';
                         }
                         return null;
@@ -208,19 +262,7 @@ class _UserListPageState extends State<UserListPage> {
                       key: ValueKey(selectedRole),
                       initialValue: selectedRole,
                       decoration: const InputDecoration(labelText: 'Role'),
-                      items: const [
-                        DropdownMenuItem(value: 'admin', child: Text('Admin')),
-                        DropdownMenuItem(value: 'ketua', child: Text('Ketua')),
-                        DropdownMenuItem(
-                          value: 'bendahara',
-                          child: Text('Bendahara'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'sekretaris',
-                          child: Text('Sekretaris'),
-                        ),
-                        DropdownMenuItem(value: 'viewer', child: Text('Viewer')),
-                      ],
+                      items: _roleItems(includeAdmin: canGrantAdmin),
                       onChanged: (value) {
                         if (value != null) {
                           setState(() => selectedRole = value);
@@ -291,6 +333,17 @@ class _UserListPageState extends State<UserListPage> {
         return;
       }
 
+      if (role == 'admin' && !_actorIsAdmin) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Hanya admin yang dapat membuat akun admin'),
+            ),
+          );
+        }
+        return;
+      }
+
       // Generate a local ID for offline user
       String userId = const Uuid().v4();
       int syncStatus = domain_status.SyncStatus.pendingCreate.index;
@@ -301,43 +354,51 @@ class _UserListPageState extends State<UserListPage> {
           connectivityResult.contains(ConnectivityResult.mobile) ||
           connectivityResult.contains(ConnectivityResult.wifi);
 
+      bool savedOffline = !isOnline;
       if (isOnline) {
-        try {
-          final result = await _adminUserService().createUser(
-            email: email,
-            password: password,
-            fullName: name,
-            username: normalizedUsername,
-            role: role,
-          );
-          if (result.isSuccess && result.userId != null) {
-            userId = result.userId!;
-            syncStatus = domain_status.SyncStatus.synced.index;
-          } else {
-            throw Exception(result.message ?? 'Admin user backend gagal');
-          }
-        } catch (e) {
-          debugPrint('Gagal create user online: $e');
+        final result = await _adminUserService().createUser(
+          email: email,
+          password: password,
+          fullName: name,
+          username: normalizedUsername,
+          role: role,
+        );
+        if (result.isSuccess && result.userId != null) {
+          userId = result.userId!;
+          syncStatus = domain_status.SyncStatus.synced.index;
+        } else if (result.isNetworkFailure) {
+          // The server was never reached: queue it as an offline create.
+          debugPrint('Gagal create user online (jaringan): ${result.message}');
+          savedOffline = true;
+        } else {
+          // The server answered and refused (403, duplicate email, invalid
+          // data...). Saving it locally would only create a pendingCreate row
+          // that fails the same way on every sync, plus offline credentials
+          // for an account that does not exist. Report and stop.
+          debugPrint('Server menolak create user: ${result.message}');
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
-                  'Gagal buat user online: $e. Menyimpan offline...',
+                  'Gagal menambah pengguna: '
+                  '${result.message ?? 'ditolak server'}',
                 ),
               ),
             );
           }
+          return;
         }
-      } else {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Offline: User dibuat lokal. Password hanya tersimpan di perangkat ini.',
-              ),
+      }
+
+      if (savedOffline && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Offline: User dibuat lokal dan akan disinkronkan saat online. '
+              'Password hanya tersimpan di perangkat ini.',
             ),
-          );
-        }
+          ),
+        );
       }
 
       // 1. Save credentials securely (so they can login offline).
@@ -353,9 +414,9 @@ class _UserListPageState extends State<UserListPage> {
         markAsLastLoggedIn: false,
       );
 
-      // If offline, save pending password for sync
-      if (!isOnline ||
-          syncStatus == domain_status.SyncStatus.pendingCreate.index) {
+      // Offline-created users keep their password until the sync engine
+      // creates them server-side.
+      if (syncStatus == domain_status.SyncStatus.pendingCreate.index) {
         await _authLocalDatasource.savePendingUserPassword(userId, password);
       }
 
@@ -373,8 +434,12 @@ class _UserListPageState extends State<UserListPage> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Pengguna berhasil ditambahkan (Lokal)'),
+          SnackBar(
+            content: Text(
+              savedOffline
+                  ? 'Pengguna berhasil ditambahkan (Lokal)'
+                  : 'Pengguna berhasil ditambahkan',
+            ),
           ),
         );
       }
@@ -387,7 +452,7 @@ class _UserListPageState extends State<UserListPage> {
     }
   }
 
-  Widget _buildUserTile(UserEntity user) {
+  Widget _buildUserTile(UserEntity user, {required bool actorIsAdmin}) {
     final String currentRole = user.role;
     final String name = user.fullName ?? 'Tanpa Nama';
     final String email = user.email;
@@ -424,39 +489,41 @@ class _UserListPageState extends State<UserListPage> {
           ),
         ],
       ),
-      trailing: PopupMenuButton<String>(
-        onSelected: (value) {
-          if (value == 'edit') {
-            _showRoleDialog(user);
-          } else if (value == 'delete') {
-            _confirmDeleteUser(user);
-          }
-        },
-        itemBuilder: (BuildContext context) {
-          return [
-            const PopupMenuItem(
-              value: 'edit',
-              child: Row(
-                children: [
-                  Icon(Icons.edit, color: Colors.blue),
-                  SizedBox(width: 8),
-                  Text('Edit User'),
-                ],
-              ),
+      trailing: !_canManage(user, actorIsAdmin: actorIsAdmin)
+          ? null
+          : PopupMenuButton<String>(
+              onSelected: (value) {
+                if (value == 'edit') {
+                  _showRoleDialog(user);
+                } else if (value == 'delete') {
+                  _confirmDeleteUser(user);
+                }
+              },
+              itemBuilder: (BuildContext context) {
+                return [
+                  const PopupMenuItem(
+                    value: 'edit',
+                    child: Row(
+                      children: [
+                        Icon(Icons.edit, color: Colors.blue),
+                        SizedBox(width: 8),
+                        Text('Edit User'),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: Row(
+                      children: [
+                        Icon(Icons.delete, color: Colors.red),
+                        SizedBox(width: 8),
+                        Text('Hapus User'),
+                      ],
+                    ),
+                  ),
+                ];
+              },
             ),
-            const PopupMenuItem(
-              value: 'delete',
-              child: Row(
-                children: [
-                  Icon(Icons.delete, color: Colors.red),
-                  SizedBox(width: 8),
-                  Text('Hapus User'),
-                ],
-              ),
-            ),
-          ];
-        },
-      ),
     );
   }
 
@@ -473,6 +540,15 @@ class _UserListPageState extends State<UserListPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Anda tidak dapat menghapus akun Anda sendiri'),
+        ),
+      );
+      return;
+    }
+
+    if (!_canManage(user)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Hanya admin yang dapat menghapus akun admin'),
         ),
       );
       return;
@@ -543,6 +619,14 @@ class _UserListPageState extends State<UserListPage> {
     String selectedRole = user.role;
     bool obscurePassword = true;
     final formKey = GlobalKey<FormState>();
+    // Changing your own role from here would let a ketua/admin demote (or
+    // lock out) themselves by accident; the role field is read-only for self.
+    final isSelf = _isSelf(user);
+    final canGrantAdmin = _actorIsAdmin;
+    // Keep the current value selectable even if the actor may not grant it.
+    final roleItems = _roleItems(
+      includeAdmin: canGrantAdmin || user.role == 'admin',
+    );
 
     showDialog(
       context: context,
@@ -584,7 +668,9 @@ class _UserListPageState extends State<UserListPage> {
                         if (value.trim().length < 3) {
                           return 'Username minimal 3 karakter';
                         }
-                        if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(value.trim())) {
+                        if (!RegExp(
+                          r'^[a-zA-Z0-9_]+$',
+                        ).hasMatch(value.trim())) {
                           return 'Username hanya huruf, angka, underscore';
                         }
                         return null;
@@ -600,7 +686,9 @@ class _UserListPageState extends State<UserListPage> {
                         if (value == null || value.trim().isEmpty) {
                           return 'Email wajib diisi';
                         }
-                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim())) {
+                        if (!RegExp(
+                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                        ).hasMatch(value.trim())) {
                           return 'Format email tidak valid';
                         }
                         return null;
@@ -628,7 +716,9 @@ class _UserListPageState extends State<UserListPage> {
                       obscureText: obscurePassword,
                       textInputAction: TextInputAction.done,
                       validator: (value) {
-                        if (value != null && value.isNotEmpty && value.length < 6) {
+                        if (value != null &&
+                            value.isNotEmpty &&
+                            value.length < 6) {
                           return 'Password minimal 6 karakter';
                         }
                         return null;
@@ -638,25 +728,20 @@ class _UserListPageState extends State<UserListPage> {
                     DropdownButtonFormField<String>(
                       key: ValueKey(selectedRole),
                       initialValue: selectedRole,
-                      decoration: const InputDecoration(labelText: 'Role'),
-                      items: const [
-                        DropdownMenuItem(value: 'admin', child: Text('Admin')),
-                        DropdownMenuItem(value: 'ketua', child: Text('Ketua')),
-                        DropdownMenuItem(
-                          value: 'bendahara',
-                          child: Text('Bendahara'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'sekretaris',
-                          child: Text('Sekretaris'),
-                        ),
-                        DropdownMenuItem(value: 'viewer', child: Text('Viewer')),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) {
-                          setState(() => selectedRole = value);
-                        }
-                      },
+                      decoration: InputDecoration(
+                        labelText: 'Role',
+                        helperText: isSelf
+                            ? 'Anda tidak dapat mengubah role akun sendiri'
+                            : null,
+                      ),
+                      items: roleItems,
+                      onChanged: isSelf
+                          ? null
+                          : (value) {
+                              if (value != null) {
+                                setState(() => selectedRole = value);
+                              }
+                            },
                     ),
                   ],
                 ),
@@ -678,7 +763,7 @@ class _UserListPageState extends State<UserListPage> {
                   nameController.text,
                   usernameController.text,
                   emailController.text,
-                  selectedRole,
+                  isSelf ? user.role : selectedRole,
                   passwordController.text,
                 );
               }
@@ -699,6 +784,27 @@ class _UserListPageState extends State<UserListPage> {
     String password,
   ) async {
     try {
+      if (!_canManage(user) || (role == 'admin' && !_actorIsAdmin)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Hanya admin yang dapat mengelola akun admin'),
+            ),
+          );
+        }
+        return;
+      }
+      if (_isSelf(user) && role != user.role) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Anda tidak dapat mengubah role akun sendiri'),
+            ),
+          );
+        }
+        return;
+      }
+
       final connectivityResult = await Connectivity().checkConnectivity();
       final isOnline =
           connectivityResult.contains(ConnectivityResult.mobile) ||
@@ -717,16 +823,35 @@ class _UserListPageState extends State<UserListPage> {
             );
 
             if (result.isSuccess && result.userId != null) {
+              final normalizedUsername = username.trim().toLowerCase();
               final updatedUser = UserEntity(
                 id: user.id,
                 remoteId: result.userId!,
                 email: email,
-                username: username.trim().toLowerCase(),
+                username: normalizedUsername,
                 fullName: name,
                 role: role,
+                // The server now has this user: store the real auth id and
+                // mark it synced so the sync engine does not create it again.
                 syncStatus: domain_status.SyncStatus.synced.index,
               );
               await _userRepository.updateUser(updatedUser);
+              // The pending password only existed to let sync create the
+              // account; it must not linger in storage once that is done.
+              final localId = user.remoteId;
+              if (localId != null) {
+                await _authLocalDatasource.deletePendingUserPassword(localId);
+              }
+              // Re-key the cached offline credentials to the real server id.
+              await _authLocalDatasource.saveCredentials(
+                email: email,
+                password: password,
+                role: role,
+                userId: result.userId!,
+                metadata: {'full_name': name, 'username': normalizedUsername},
+                username: normalizedUsername,
+                markAsLastLoggedIn: false,
+              );
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
@@ -735,6 +860,16 @@ class _UserListPageState extends State<UserListPage> {
                 );
               }
               return;
+            }
+            if (!result.isNetworkFailure && mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Server menolak membuat user: '
+                    '${result.message ?? 'tidak diketahui'}',
+                  ),
+                ),
+              );
             }
           } catch (e) {
             debugPrint('Gagal create user online saat edit: $e');

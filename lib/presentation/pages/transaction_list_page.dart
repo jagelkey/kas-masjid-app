@@ -19,6 +19,27 @@ class TransactionListPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Delete is dispatched from this page (no form is open), so its failure
+    // must be surfaced here -- a failed delete used to fail silently.
+    // Guarded by isCurrent so add/edit failures, which the form page on top
+    // already reports, don't show a second snackbar.
+    return BlocListener<TransactionBloc, TransactionState>(
+      listenWhen: (previous, current) => current is TransactionOperationFailure,
+      listener: (context, state) {
+        if (state is! TransactionOperationFailure) return;
+        if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(state.operationMessage),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      },
+      child: _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Riwayat Kas'),

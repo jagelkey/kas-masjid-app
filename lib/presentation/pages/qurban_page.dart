@@ -855,7 +855,11 @@ class _PaymentTimeline extends StatelessWidget {
         );
         final cumulativeDue = participant.monthlyAmount * (index + 1);
         final isPaid = progress.paidAmount >= cumulativeDue;
-        final isDue = !dueMonth.isAfter(currentMonth);
+        // Must agree with the repository's _calculateDueAmount: a month only
+        // becomes due once it has fully elapsed (the start month is a grace
+        // period), so month N is due when its calendar month is strictly
+        // before the current one.
+        final isDue = dueMonth.isBefore(currentMonth);
         final color = isPaid
             ? AppColors.primary
             : isDue

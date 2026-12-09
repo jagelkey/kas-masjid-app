@@ -238,12 +238,18 @@ class QurbanSummary extends Equatable {
       0,
       (sum, item) => sum + item.paidAmount,
     );
+    // Sum each participant's own (already >= 0) remaining amount. Using
+    // totalTarget - totalCollected let one participant's overpayment cancel
+    // out another participant's unpaid balance, under-reporting what is
+    // still owed.
+    final totalRemaining = progress.fold<double>(
+      0,
+      (sum, item) => sum + item.remainingAmount,
+    );
     return QurbanSummary(
       totalTarget: totalTarget,
       totalCollected: totalCollected,
-      totalRemaining: (totalTarget - totalCollected)
-          .clamp(0, double.infinity)
-          .toDouble(),
+      totalRemaining: totalRemaining,
       participantCount: progress.length,
       paidOffCount: progress
           .where((p) => p.status == QurbanProgressStatus.paidOff)

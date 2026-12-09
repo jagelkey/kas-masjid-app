@@ -303,6 +303,15 @@ class MockAuthLocalDatasource extends _i1.Mock
           as _i5.Future<_i6.LocalUser?>);
 
   @override
+  _i5.Future<void> removeCachedPassword(String? email) =>
+      (super.noSuchMethod(
+            Invocation.method(#removeCachedPassword, [email]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
   _i5.Future<String?> getEmailByUsername(String? username) =>
       (super.noSuchMethod(
             Invocation.method(#getEmailByUsername, [username]),

@@ -18,6 +18,9 @@ class _EditProfilePageState extends State<EditProfilePage> {
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
   bool _isLoading = false;
+  // Email and password live in Supabase Auth and can only be changed online
+  // (AuthBloc rejects them in AuthOffline); lock those fields while offline.
+  bool _isOffline = false;
 
   @override
   void initState() {
@@ -38,6 +41,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
       _fullNameController.text = state.user.metadata['full_name'] ?? '';
       _usernameController.text = state.user.metadata['username'] ?? '';
       _emailController.text = state.user.email;
+      setState(() => _isOffline = true);
     }
   }
 
@@ -262,10 +266,15 @@ class _EditProfilePageState extends State<EditProfilePage> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _emailController,
-                  decoration: const InputDecoration(
+                  readOnly: _isOffline,
+                  enabled: !_isOffline,
+                  decoration: InputDecoration(
                     labelText: 'Email',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.email),
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.email),
+                    helperText: _isOffline
+                        ? 'Ganti email perlu koneksi internet'
+                        : null,
                   ),
                   keyboardType: TextInputType.emailAddress,
                   validator: (value) {
@@ -286,12 +295,14 @@ class _EditProfilePageState extends State<EditProfilePage> {
                 const SizedBox(height: 8),
                 TextFormField(
                   controller: _passwordController,
-                  decoration: const InputDecoration(
+                  enabled: !_isOffline,
+                  decoration: InputDecoration(
                     labelText: 'Password Baru',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.lock),
-                    helperText:
-                        'Minimal 6 karakter. Kosongkan jika tidak ingin mengubah',
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.lock),
+                    helperText: _isOffline
+                        ? 'Ganti password perlu koneksi internet'
+                        : 'Minimal 6 karakter. Kosongkan jika tidak ingin mengubah',
                   ),
                   obscureText: true,
                   validator: (value) {
@@ -304,6 +315,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _confirmPasswordController,
+                  enabled: !_isOffline,
                   decoration: const InputDecoration(
                     labelText: 'Konfirmasi Password Baru',
                     border: OutlineInputBorder(),

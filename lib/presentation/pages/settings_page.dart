@@ -299,12 +299,19 @@ class _SettingsPageState extends State<SettingsPage> {
           FilledButton(
             onPressed: () {
               if (!formKey.currentState!.validate()) return;
+              // Take id/logo from the profile as it is NOW, not when the
+              // dialog opened: a sync may have pulled the real profile (with
+              // its logo) meanwhile. This dialog never edits the logo.
+              final latestState = context.read<ProfileBloc>().state;
+              final latest = latestState is ProfileLoaded
+                  ? latestState.profile
+                  : currentProfile;
               final newProfile = MosqueProfile(
-                id: currentProfile.id,
+                id: latest.id,
                 name: nameController.text.trim(),
                 address: addressController.text.trim(),
-                logoPath: currentProfile.logoPath,
-                logoUrl: currentProfile.logoUrl,
+                logoPath: latest.logoPath,
+                logoUrl: latest.logoUrl,
               );
               context.read<ProfileBloc>().add(SaveProfile(newProfile));
               Navigator.pop(ctx);

@@ -57,7 +57,7 @@ class SyncService {
           'table_name': log.targetTable,
           'record_id': log.recordId,
           'description': log.description,
-          'created_at': log.createdAt.toIso8601String(),
+          'created_at': _utcIso(log.createdAt),
           // created_by is deliberately NOT sent: the server stamps it from
           // auth.uid() (unforgeable), which is the column auditors can trust.
           // user_id above is only the app's best guess at the actor and can be
@@ -90,39 +90,15 @@ class SyncService {
 
   Future<List<String>> _pullAuditLogs() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
       // Cursor-based on created_at (audit logs are append-only, never
-      // updated) instead of a flat "last 100": a device that syncs
-      // infrequently, or a mosque with >100 log entries between syncs,
-      // used to permanently miss anything older than the 100 most recent
-      // rows at pull time. Only remoteId-tagged rows count toward the
-      // cursor -- a not-yet-pushed local entry's timestamp doesn't tell us
-      // what's already been pulled from the server.
-      final cursorRow =
-          await (_db.selectOnly(_db.auditLogs)
-                ..addColumns([_db.auditLogs.createdAt.max()])
-                ..where(
-                  _db.auditLogs.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.auditLogs.createdAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('audit_logs').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'created_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('created_at', ascending: true)
-            .limit(pageSize);
-
-        for (final remote in response) {
+      // updated). Note created_at is client-supplied, so an entry another
+      // device wrote offline long ago can land behind the cursor; the
+      // overlap window in _pullPages only partly covers that.
+      await _pullPages('audit_logs', cursorColumn: 'created_at', (
+        remote,
+      ) async {
+        {
           final remoteId = remote['id'] as String;
           final localRows = await (_db.select(
             _db.auditLogs,
@@ -146,10 +122,8 @@ class SyncService {
                 );
           }
         }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['created_at'] as String);
-      }
+        return true;
+      });
     } catch (e) {
       final msg = 'Gagal pull audit logs: $e';
       debugPrint(msg);
@@ -162,6 +136,7 @@ class SyncService {
   late final SupabaseClient? _supabase;
   late final AdminUserService _adminUserService;
   StreamSubscription? _connectivitySubscription;
+  StreamSubscription? _authSubscription;
 
   bool _isSyncing = false;
   final StreamController<bool> _isSyncingController =
@@ -180,6 +155,15 @@ class SyncService {
       // Only listen to connectivity if Supabase is initialized
       if (_supabase != null) {
         _initConnectivityListener();
+        // Sync right after a login too. Previously sync only ran when the
+        // (app-lifetime) SyncCubit was created or connectivity changed, so a
+        // user who logged in after someone else logged out in the same app
+        // session saw no data until they pressed sync by hand.
+        _authSubscription = _supabase.auth.onAuthStateChange.listen((data) {
+          if (data.event == AuthChangeEvent.signedIn) {
+            syncData();
+          }
+        });
       }
     } catch (_) {
       _supabase = null;
@@ -203,6 +187,7 @@ class SyncService {
 
   void dispose() {
     _connectivitySubscription?.cancel();
+    _authSubscription?.cancel();
     _isSyncingController.close();
     _syncResultController.close();
   }
@@ -216,6 +201,143 @@ class SyncService {
   Map<String, dynamic> _deletedAtPayload() => {
     'deleted_at': DateTime.now().toUtc().toIso8601String(),
   };
+
+  // --- Pull cursors -----------------------------------------------------------
+  //
+  // Each pull fetches only rows changed since the newest row this device has
+  // already synced. Two bugs used to make that cursor skip remote changes
+  // forever:
+  //  1. Drift hands DateTimes back in LOCAL time, and toIso8601String() on a
+  //     local DateTime has no offset, so PostgREST read "10:30" (WIB) as
+  //     10:30Z -- 7-9 hours in the future. Everything other devices changed
+  //     in that window was never pulled.
+  //  2. Pushes run before pulls and stamp pushed rows with the server's
+  //     updated_at, so the cursor jumped past remote rows this device had not
+  //     downloaded yet.
+  // Fix: snapshot every cursor BEFORE any push, send it as UTC, overlap a
+  // little (server updated_at is the transaction START time, so a row can
+  // commit slightly "in the past"), and page with an (updated_at, id) keyset
+  // so rows sharing one timestamp are never dropped at a page boundary. All
+  // merges below are idempotent, so the overlap only costs a re-download.
+  static const _pullOverlap = Duration(minutes: 2);
+  static const _pullPageSize = 500;
+  Map<String, DateTime?> _pullCursors = const {};
+
+  Future<DateTime?> _maxSyncedTimestamp(
+    TableInfo table,
+    GeneratedColumn<DateTime> column,
+    GeneratedColumn<int> syncStatus,
+  ) async {
+    final row =
+        await (_db.selectOnly(table)
+              ..addColumns([column.max()])
+              ..where(syncStatus.equals(domain.SyncStatus.synced.index)))
+            .getSingleOrNull();
+    return row?.read(column.max());
+  }
+
+  Future<Map<String, DateTime?>> _snapshotPullCursors() async => {
+    'transactions': await _maxSyncedTimestamp(
+      _db.transactions,
+      _db.transactions.updatedAt,
+      _db.transactions.syncStatus,
+    ),
+    'qurban_packages': await _maxSyncedTimestamp(
+      _db.qurbanPackages,
+      _db.qurbanPackages.updatedAt,
+      _db.qurbanPackages.syncStatus,
+    ),
+    'qurban_participants': await _maxSyncedTimestamp(
+      _db.qurbanParticipants,
+      _db.qurbanParticipants.updatedAt,
+      _db.qurbanParticipants.syncStatus,
+    ),
+    'qurban_payments': await _maxSyncedTimestamp(
+      _db.qurbanPayments,
+      _db.qurbanPayments.updatedAt,
+      _db.qurbanPayments.syncStatus,
+    ),
+    'activities': await _maxSyncedTimestamp(
+      _db.activities,
+      _db.activities.updatedAt,
+      _db.activities.syncStatus,
+    ),
+    'profiles': await _maxSyncedTimestamp(
+      _db.users,
+      _db.users.updatedAt,
+      _db.users.syncStatus,
+    ),
+    'audit_logs': await _maxSyncedTimestamp(
+      _db.auditLogs,
+      _db.auditLogs.createdAt,
+      _db.auditLogs.syncStatus,
+    ),
+  };
+
+  /// UTC ISO-8601 with a `Z` suffix -- never a bare local time, and never a
+  /// `+00:00` offset whose `+` could be mangled in a query string.
+  static String _utcIso(DateTime value) => value.toUtc().toIso8601String();
+
+  /// Streams every remote row of [table] changed since this sync's cursor, in
+  /// (cursorColumn, id) order. [onRow] returns false to stop early without
+  /// error (rows after it are left for the next sync).
+  Future<void> _pullPages(
+    String table,
+    Future<bool> Function(Map<String, dynamic> row) onRow, {
+    String cursorColumn = 'updated_at',
+  }) async {
+    final since = _pullCursors[table];
+    String? lastTs;
+    String? lastId;
+    while (true) {
+      var query = _supabase!.from(table).select();
+      if (lastTs != null) {
+        query = query.or(
+          '$cursorColumn.gt."$lastTs",'
+          'and($cursorColumn.eq."$lastTs",id.gt."$lastId")',
+        );
+      } else if (since != null) {
+        query = query.gte(cursorColumn, _utcIso(since.subtract(_pullOverlap)));
+      }
+      final page = await query
+          .order(cursorColumn, ascending: true)
+          .order('id', ascending: true)
+          .limit(_pullPageSize);
+      for (final row in page) {
+        if (!await onRow(row)) return;
+      }
+      if (page.length < _pullPageSize) return;
+      lastTs = _utcIso(DateTime.parse(page.last[cursorColumn] as String));
+      lastId = page.last['id'].toString();
+    }
+  }
+
+  /// Soft-deletes one row on the server and reports whether it actually
+  /// matched. RLS silently filters rows the caller may not modify, so a bare
+  /// update().eq() "succeeds" with 0 rows -- and the caller used to delete
+  /// the local row anyway, leaving it live on the server and every other
+  /// device forever.
+  Future<void> _softDeleteRemote(String table, String remoteId) async {
+    final rows = await _supabase!
+        .from(table)
+        .update(_deletedAtPayload())
+        .eq('id', remoteId)
+        .select('id');
+    if (rows.isEmpty) {
+      // 0 rows can also mean the row never reached the server (remoteId is
+      // assigned before the first push attempt). Nothing to delete then.
+      final existing = await _supabase
+          .from(table)
+          .select('id')
+          .eq('id', remoteId)
+          .maybeSingle();
+      if (existing == null) return;
+      throw Exception(
+        'server menolak penghapusan (data tidak ditemukan atau role Anda '
+        'tidak berhak menghapusnya)',
+      );
+    }
+  }
 
   Future<SyncResult> syncData() async {
     if (_isSyncing) {
@@ -245,6 +367,9 @@ class SyncService {
     final allErrors = <String>[];
 
     try {
+      // Must run before ANY push -- see "Pull cursors" above.
+      _pullCursors = await _snapshotPullCursors();
+
       // Core Data
       try {
         allErrors.addAll(await _pushTransactions());
@@ -356,7 +481,7 @@ class SyncService {
             'amount': t.amount,
             'category': t.category,
             'description': t.description,
-            'transaction_date': t.date.toIso8601String(),
+            'transaction_date': _utcIso(t.date),
             'proof_url': mergedUrls.isEmpty ? null : mergedUrls,
             'source': t.source,
             'source_ref': t.sourceRef,
@@ -434,7 +559,7 @@ class SyncService {
                 'amount': t.amount,
                 'category': t.category,
                 'description': t.description,
-                'transaction_date': t.date.toIso8601String(),
+                'transaction_date': _utcIso(t.date),
                 'proof_url': mergedUrls.isEmpty ? null : mergedUrls,
                 'source': t.source,
                 'source_ref': t.sourceRef,
@@ -442,6 +567,16 @@ class SyncService {
               .eq('id', t.remoteId!)
               .select()
               .single();
+
+          // Another device deleted this row while we held an offline edit:
+          // the delete wins everywhere, so drop our copy too instead of
+          // keeping a transaction (and balance) no other device has.
+          if (response['deleted_at'] != null) {
+            await (_db.delete(
+              _db.transactions,
+            )..where((r) => r.id.equals(t.id))).go();
+            continue;
+          }
 
           await (_db.update(
             _db.transactions,
@@ -470,10 +605,7 @@ class SyncService {
         } else if (t.syncStatus == domain.SyncStatus.pendingDelete) {
           if (t.remoteId != null) {
             // Has remote record: soft-delete on server so other devices see the tombstone.
-            await _supabase!
-                .from('transactions')
-                .update(_deletedAtPayload())
-                .eq('id', t.remoteId!);
+            await _softDeleteRemote('transactions', t.remoteId!);
           }
           // Whether remote exists or not, remove the local row.
           // A pendingDelete with no remoteId was created and deleted offline —
@@ -493,37 +625,9 @@ class SyncService {
 
   Future<List<String>> _pullTransactions() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      // Cursor on updated_at instead of an unconditional full-table fetch:
-      // avoids re-downloading years of transactions on every single sync.
-      // Merge logic below is unchanged and already idempotent, so this is
-      // purely a "fetch less" optimization, not a behavior change.
-      final cursorRow =
-          await (_db.selectOnly(_db.transactions)
-                ..addColumns([_db.transactions.updatedAt.max()])
-                ..where(
-                  _db.transactions.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.transactions.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('transactions').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullPages('transactions', (remote) async {
+        {
           final remoteId = remote['id'] as String;
           final localRows = await (_db.select(
             _db.transactions,
@@ -540,7 +644,7 @@ class SyncService {
                 _db.transactions,
               )..where((r) => r.id.equals(local.id))).go();
             }
-            continue;
+            return true;
           }
           final remoteUpdatedAt = DateTime.tryParse(
             remote['updated_at']?.toString() ?? '',
@@ -620,10 +724,8 @@ class SyncService {
             }
           }
         }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+        return true;
+      });
     } catch (e) {
       final msg = 'Gagal pull transaksi: $e';
       debugPrint(msg);
@@ -646,10 +748,7 @@ class SyncService {
       try {
         if (package.syncStatus == domain.SyncStatus.pendingDelete) {
           if (package.remoteId != null) {
-            await _supabase!
-                .from('qurban_packages')
-                .update(_deletedAtPayload())
-                .eq('id', package.remoteId!);
+            await _softDeleteRemote('qurban_packages', package.remoteId!);
           }
           await (_db.delete(
             _db.qurbanPackages,
@@ -679,6 +778,13 @@ class SyncService {
               .select()
               .single();
 
+          if (response['deleted_at'] != null) {
+            await (_db.delete(
+              _db.qurbanPackages,
+            )..where((r) => r.id.equals(package.id))).go();
+            continue;
+          }
+
           await (_db.update(
             _db.qurbanPackages,
           )..where((r) => r.id.equals(package.id))).write(
@@ -698,10 +804,30 @@ class SyncService {
         // reverting any name/amount the admin had already changed and synced
         // from another device. Insert-if-absent is the only safe semantic for a
         // row this device merely assumed into existence rather than authored.
-        final rows = await _supabase!
-            .from('qurban_packages')
-            .upsert(data, ignoreDuplicates: true)
-            .select();
+        List<Map<String, dynamic>> rows;
+        try {
+          rows = await _supabase!
+              .from('qurban_packages')
+              .upsert(data, ignoreDuplicates: true)
+              .select();
+        } on PostgrestException catch (e) {
+          // Every fresh install seeds the default packages as pendingCreate.
+          // Viewer/sekretaris devices may not write qurban_packages, so this
+          // insert failed RLS on every sync forever ("Sinkronisasi gagal")
+          // and the seeds never became pull-able.
+          if (e.code != '42501') rethrow;
+          final onServer = await _supabase!
+              .from('qurban_packages')
+              .select('id')
+              .eq('id', remoteId)
+              .maybeSingle();
+          // Not on the server yet: leave it queued quietly for a device
+          // that may write it (an admin's), without failing this sync.
+          if (onServer == null) continue;
+          // On the server: it owns the row. Mark synced with no timestamp
+          // so the pull right after this takes the server's values.
+          rows = const [];
+        }
 
         // Empty rows => the server already had this id and kept its own values.
         // Leave updatedAt null so the _pullQurbanPackages pass that runs
@@ -731,33 +857,9 @@ class SyncService {
 
   Future<List<String>> _pullQurbanPackages() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.qurbanPackages)
-                ..addColumns([_db.qurbanPackages.updatedAt.max()])
-                ..where(
-                  _db.qurbanPackages.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.qurbanPackages.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('qurban_packages').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullPages('qurban_packages', (remote) async {
+        {
           final remoteId = remote['id'] as String;
           final localRows = await (_db.select(
             _db.qurbanPackages,
@@ -774,7 +876,7 @@ class SyncService {
                 _db.qurbanPackages,
               )..where((r) => r.id.equals(local.id))).go();
             }
-            continue;
+            return true;
           }
           final remoteUpdatedAt = DateTime.tryParse(
             remote['updated_at']?.toString() ?? '',
@@ -812,10 +914,8 @@ class SyncService {
             }
           }
         }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+        return true;
+      });
     } catch (e) {
       final msg = 'Gagal pull paket qurban: $e';
       debugPrint(msg);
@@ -850,12 +950,32 @@ class SyncService {
           // silently destroy those payments -- and orphan their linked
           // income transactions -- if we only trusted the local check
           // made when the delete was first requested.
+          //
+          // Only LIVE payments count (soft-deleted ones used to block the
+          // delete forever), and payments this device has itself queued for
+          // deletion don't count either: participants are pushed before
+          // payments, so those tombstones haven't reached the server yet.
           final remotePayments = await _supabase!
               .from('qurban_payments')
               .select('id')
               .eq('participant_id', participant.remoteId!)
-              .limit(1);
-          if (remotePayments.isNotEmpty) {
+              .isFilter('deleted_at', null);
+          final queuedPaymentDeletes =
+              (await (_db.select(_db.qurbanPayments)..where(
+                        (t) =>
+                            t.participantId.equals(participant.id) &
+                            t.syncStatus.equals(
+                              domain.SyncStatus.pendingDelete.index,
+                            ) &
+                            t.remoteId.isNotNull(),
+                      ))
+                      .get())
+                  .map((p) => p.remoteId!)
+                  .toSet();
+          final blockingPayments = remotePayments.where(
+            (row) => !queuedPaymentDeletes.contains(row['id'] as String),
+          );
+          if (blockingPayments.isNotEmpty) {
             // Reject the delete and restore the participant instead of
             // leaving it stuck in pendingDelete limbo forever.
             await (_db.update(
@@ -872,10 +992,7 @@ class SyncService {
             );
             continue;
           }
-          await _supabase
-              .from('qurban_participants')
-              .update(_deletedAtPayload())
-              .eq('id', participant.remoteId!);
+          await _softDeleteRemote('qurban_participants', participant.remoteId!);
         }
         await (_db.delete(
           _db.qurbanParticipants,
@@ -911,7 +1028,7 @@ class SyncService {
       'phone': p.phone,
       'address': p.address,
       'notes': p.notes,
-      'start_month': p.startMonth.toIso8601String(),
+      'start_month': _utcIso(p.startMonth),
       'monthly_amount': p.monthlyAmount,
       'total_months': p.totalMonths,
     };
@@ -977,33 +1094,9 @@ class SyncService {
 
   Future<List<String>> _pullQurbanParticipants() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.qurbanParticipants)
-                ..addColumns([_db.qurbanParticipants.updatedAt.max()])
-                ..where(
-                  _db.qurbanParticipants.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.qurbanParticipants.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('qurban_participants').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullPages('qurban_participants', (remote) async {
+        {
           final remoteId = remote['id'] as String;
           final localRows = await (_db.select(
             _db.qurbanParticipants,
@@ -1016,11 +1109,38 @@ class SyncService {
           if (remote['deleted_at'] != null) {
             if (local != null &&
                 local.syncStatus == domain.SyncStatus.synced) {
+              // Money this device received offline for this participant has
+              // not been pushed yet. Deleting the participant here would
+              // strand those payments (their push needs the participant)
+              // while their income transactions already reached the server.
+              // Restore the participant instead -- the money wins.
+              final unsyncedPayments =
+                  await (_db.select(_db.qurbanPayments)..where(
+                        (t) =>
+                            t.participantId.equals(local.id) &
+                            t.syncStatus.isIn([
+                              domain.SyncStatus.pendingCreate.index,
+                              domain.SyncStatus.pendingUpdate.index,
+                            ]),
+                      ))
+                      .get();
+              if (unsyncedPayments.isNotEmpty) {
+                await _supabase!
+                    .from('qurban_participants')
+                    .update({'deleted_at': null})
+                    .eq('id', remoteId);
+                errors.add(
+                  'Peserta ${local.name} dipulihkan: dihapus di perangkat '
+                  'lain, tetapi perangkat ini punya pembayaran yang belum '
+                  'tersinkron untuknya.',
+                );
+                return true;
+              }
               await (_db.delete(
                 _db.qurbanParticipants,
               )..where((r) => r.id.equals(local.id))).go();
             }
-            continue;
+            return true;
           }
           final remoteUpdatedAt = DateTime.tryParse(
             remote['updated_at']?.toString() ?? '',
@@ -1066,10 +1186,8 @@ class SyncService {
             }
           }
         }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+        return true;
+      });
     } catch (e) {
       final msg = 'Gagal pull peserta qurban: $e';
       debugPrint(msg);
@@ -1090,10 +1208,7 @@ class SyncService {
       try {
         if (payment.syncStatus == domain.SyncStatus.pendingDelete) {
           if (payment.remoteId != null) {
-            await _supabase!
-                .from('qurban_payments')
-                .update(_deletedAtPayload())
-                .eq('id', payment.remoteId!);
+            await _softDeleteRemote('qurban_payments', payment.remoteId!);
           }
           await (_db.delete(
             _db.qurbanPayments,
@@ -1137,7 +1252,7 @@ class SyncService {
           'participant_id': participant!.remoteId,
           'transaction_id': transaction!.remoteId,
           'amount': payment.amount,
-          'payment_date': payment.paymentDate.toIso8601String(),
+          'payment_date': _utcIso(payment.paymentDate),
           'note': payment.note,
         };
 
@@ -1153,6 +1268,15 @@ class SyncService {
                   .upsert(data)
                   .select()
                   .single();
+
+        if (response['deleted_at'] != null) {
+          // Deleted on another device while we held an offline edit: the
+          // delete wins (its cash transaction is tombstoned the same way).
+          await (_db.delete(
+            _db.qurbanPayments,
+          )..where((r) => r.id.equals(payment.id))).go();
+          continue;
+        }
 
         await (_db.update(
           _db.qurbanPayments,
@@ -1174,33 +1298,9 @@ class SyncService {
 
   Future<List<String>> _pullQurbanPayments() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.qurbanPayments)
-                ..addColumns([_db.qurbanPayments.updatedAt.max()])
-                ..where(
-                  _db.qurbanPayments.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.qurbanPayments.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('qurban_payments').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullPages('qurban_payments', (remote) async {
+        {
           final remoteId = remote['id'] as String;
 
           // Tombstone: soft-deleted on another device. Mirror the delete
@@ -1219,16 +1319,35 @@ class SyncService {
                 _db.qurbanPayments,
               )..where((r) => r.id.equals(deletedLocal.id))).go();
             }
-            continue;
+            return true;
           }
 
           final participantRemoteId = remote['participant_id']?.toString();
-          if (participantRemoteId == null) continue;
+          if (participantRemoteId == null) return true;
 
           final participantRows = await (_db.select(
             _db.qurbanParticipants,
           )..where((t) => t.remoteId.equals(participantRemoteId))).get();
-          if (participantRows.isEmpty) continue;
+          if (participantRows.isEmpty) {
+            // A payment whose participant is gone on the server too can
+            // never be stored; skip it so it can't block the pull forever.
+            final liveParticipant = await _supabase!
+                .from('qurban_participants')
+                .select('id')
+                .eq('id', participantRemoteId)
+                .isFilter('deleted_at', null)
+                .maybeSingle();
+            if (liveParticipant == null) return true;
+            // Participant not here yet (e.g. its pull failed mid-sync).
+            // Stop instead of skipping: rows are applied in cursor order, so
+            // nothing past this point is stored and the next sync resumes
+            // here rather than losing this payment forever.
+            errors.add(
+              'Sebagian pembayaran qurban ditunda: data peserta belum '
+              'lengkap, akan dilanjutkan pada sync berikutnya.',
+            );
+            return false;
+          }
           final participant = participantRows.first;
 
           final transactionRemoteId = remote['transaction_id']?.toString();
@@ -1306,10 +1425,8 @@ class SyncService {
             }
           }
         }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+        return true;
+      });
     } catch (e) {
       final msg = 'Gagal pull pembayaran qurban: $e';
       debugPrint(msg);
@@ -1334,7 +1451,7 @@ class SyncService {
       'title': a.title,
       'description': a.description,
       'type': a.type,
-      'activity_date': a.date.toIso8601String(),
+      'activity_date': _utcIso(a.date),
       'pic_name': a.picName,
     };
 
@@ -1455,10 +1572,17 @@ class SyncService {
       final ids = chunk.map((a) => a.remoteId!).toList();
 
       try {
-        await _supabase!
+        final deleted = await _supabase!
             .from('activities')
             .update(_deletedAtPayload())
-            .inFilter('id', ids);
+            .inFilter('id', ids)
+            .select('id');
+        // RLS filters rows silently; fall back to row-by-row (which tells
+        // "never reached the server" apart from "not allowed") unless every
+        // row was actually tombstoned.
+        if (deleted.length != ids.length) {
+          throw Exception('partial soft-delete');
+        }
         for (final a in chunk) {
           await (_db.delete(
             _db.activities,
@@ -1467,10 +1591,7 @@ class SyncService {
       } catch (e) {
         for (final a in chunk) {
           try {
-            await _supabase!
-                .from('activities')
-                .update(_deletedAtPayload())
-                .eq('id', a.remoteId!);
+            await _softDeleteRemote('activities', a.remoteId!);
             await (_db.delete(
               _db.activities,
             )..where((r) => r.id.equals(a.id))).go();
@@ -1488,33 +1609,9 @@ class SyncService {
 
   Future<List<String>> _pullActivities() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.activities)
-                ..addColumns([_db.activities.updatedAt.max()])
-                ..where(
-                  _db.activities.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.activities.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('activities').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
-        }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
-
-        for (final remote in response) {
+      await _pullPages('activities', (remote) async {
+        {
           final remoteId = remote['id'] as String;
           final localRows = await (_db.select(
             _db.activities,
@@ -1531,7 +1628,7 @@ class SyncService {
                 _db.activities,
               )..where((r) => r.id.equals(local.id))).go();
             }
-            continue;
+            return true;
           }
           final remoteUpdatedAt = DateTime.tryParse(
             remote['updated_at']?.toString() ?? '',
@@ -1571,10 +1668,8 @@ class SyncService {
             }
           }
         }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+        return true;
+      });
     } catch (e) {
       final msg = 'Gagal pull kegiatan: $e';
       debugPrint(msg);
@@ -1623,7 +1718,10 @@ class SyncService {
           // Omit the key entirely on failure (rather than sending null) so
           // PostgREST leaves the remote logo_url untouched instead of
           // wiping it out.
-          if (!logoUploadFailed) 'logo_url': logoUrl,
+          // Never send null either: a device whose screen still showed the
+          // pre-sync placeholder (no logo) used to wipe the mosque's logo for
+          // every device just by saving a name change.
+          if (!logoUploadFailed && logoUrl != null) 'logo_url': logoUrl,
         };
 
         // Nothing in the schema limits mosque_profiles to one row. A device
@@ -1954,33 +2052,34 @@ class SyncService {
 
   Future<List<String>> _pullUsers() async {
     final errors = <String>[];
-    const pageSize = 500;
     try {
-      final cursorRow =
-          await (_db.selectOnly(_db.users)
-                ..addColumns([_db.users.updatedAt.max()])
-                ..where(
-                  _db.users.syncStatus.equals(
-                    domain.SyncStatus.synced.index,
-                  ),
-                ))
-              .getSingleOrNull();
-      var cursor = cursorRow?.read(_db.users.updatedAt.max());
-
-      while (true) {
-        var filterBuilder = _supabase!.from('profiles').select();
-        if (cursor != null) {
-          filterBuilder = filterBuilder.gt(
-            'updated_at',
-            cursor.toIso8601String(),
-          );
+      // Users deleted by an admin are HARD-deleted server-side (profiles has
+      // no tombstone), so a cursor pull can never see them go. Reconcile
+      // against the full id list (profiles are few) and drop synced local
+      // copies that no longer exist; unsynced local rows are left alone.
+      final remoteIds = (await _supabase!.from('profiles').select('id'))
+          .map((row) => row['id'] as String)
+          .toSet();
+      // Safety: our own profile must be visible, otherwise the list is not
+      // trustworthy (RLS change, partial response) -- skip reconciliation.
+      final selfId = _supabase.auth.currentUser?.id;
+      final canReconcile = selfId != null && remoteIds.contains(selfId);
+      final localSynced = !canReconcile
+          ? const <UserEntity>[]
+          : await (_db.select(_db.users)..where(
+            (t) =>
+                t.syncStatus.equals(domain.SyncStatus.synced.index) &
+                t.remoteId.isNotNull(),
+          ))
+          .get();
+      for (final u in localSynced) {
+        if (!remoteIds.contains(u.remoteId)) {
+          await (_db.delete(_db.users)..where((r) => r.id.equals(u.id))).go();
         }
-        final response = await filterBuilder
-            .order('updated_at', ascending: true)
-            .limit(pageSize);
-        if (response.isEmpty) break;
+      }
 
-        for (final remote in response) {
+      await _pullPages('profiles', (remote) async {
+        {
           final remoteId = remote['id'] as String;
           final localRows = await (_db.select(
             _db.users,
@@ -2029,10 +2128,8 @@ class SyncService {
             }
           }
         }
-
-        if (response.length < pageSize) break;
-        cursor = DateTime.parse(response.last['updated_at'] as String);
-      }
+        return true;
+      });
     } catch (e) {
       final msg = 'Gagal pull users: $e';
       debugPrint(msg);

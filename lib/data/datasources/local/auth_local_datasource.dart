@@ -342,6 +342,23 @@ class AuthLocalDatasource {
     );
   }
 
+  /// Forgets the cached offline password hash for [email].
+  ///
+  /// Called when the server DEFINITIVELY rejects a login (e.g. the password
+  /// was changed or the account was disabled elsewhere). Keeping the old hash
+  /// would let the stale/revoked password keep unlocking the app offline.
+  /// Role, user id and metadata are kept so other bookkeeping is unaffected.
+  Future<void> removeCachedPassword(String email) async {
+    final normalizedEmail = email.toLowerCase();
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyPasswordHash));
+    await _storage.delete(key: _getUserKey(normalizedEmail, _keyPasswordSalt));
+    // Legacy single-user format stored the hash under the bare key.
+    final legacyEmail = await _storage.read(key: _keyEmail);
+    if (legacyEmail == normalizedEmail) {
+      await _storage.delete(key: _keyPasswordHash);
+    }
+  }
+
   Future<String?> getEmailByUsername(String username) async {
     final normalized = username.toLowerCase();
     return _storage.read(key: _getUserKey(normalized, _keyUsernameToEmail));

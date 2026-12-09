@@ -98,8 +98,14 @@ class TransactionLoaded extends TransactionState {
   // state.filterDateRange. Build TransactionLoaded explicitly instead.
 }
 
+// Monotonic id stamped on every operation result. Bloc drops an emit equal
+// to the current state, so a repeated identical failure (same message,
+// unchanged list) used to be swallowed and the form kept spinning.
+int _transactionOperationSeq = 0;
+
 class TransactionOperationFailure extends TransactionLoaded {
   final String operationMessage;
+  final int operationId = ++_transactionOperationSeq;
 
   TransactionOperationFailure(TransactionLoaded state, this.operationMessage)
     : super(
@@ -114,11 +120,12 @@ class TransactionOperationFailure extends TransactionLoaded {
       );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage];
+  List<Object?> get props => [...super.props, operationMessage, operationId];
 }
 
 class TransactionOperationSuccess extends TransactionLoaded {
   final String operationMessage;
+  final int operationId = ++_transactionOperationSeq;
 
   TransactionOperationSuccess(TransactionLoaded state, this.operationMessage)
     : super(
@@ -133,7 +140,7 @@ class TransactionOperationSuccess extends TransactionLoaded {
       );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage];
+  List<Object?> get props => [...super.props, operationMessage, operationId];
 }
 
 class TransactionError extends TransactionState {
@@ -335,85 +342,66 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
   Future<void> _onAddTransaction(
     AddTransactionEvent event,
     Emitter<TransactionState> emit,
-  ) async {
-    try {
-      await _repository.addTransaction(event.transaction);
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationSuccess(
-            state as TransactionLoaded,
-            'Transaksi berhasil ditambahkan',
-          ),
-        );
-      }
-      // Stream will trigger update
-    } catch (e) {
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationFailure(
-            state as TransactionLoaded,
-            'Gagal menambah transaksi: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(TransactionError('Gagal menambah transaksi: ${e.toString()}'));
-      }
-    }
-  }
+  ) => _runOperation(
+    emit,
+    () => _repository.addTransaction(event.transaction),
+    'Transaksi berhasil ditambahkan',
+    'Gagal menambah transaksi',
+  );
 
   Future<void> _onUpdateTransaction(
     UpdateTransactionEvent event,
     Emitter<TransactionState> emit,
-  ) async {
-    try {
-      await _repository.updateTransaction(event.transaction);
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationSuccess(
-            state as TransactionLoaded,
-            'Transaksi berhasil diupdate',
-          ),
-        );
-      }
-    } catch (e) {
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationFailure(
-            state as TransactionLoaded,
-            'Gagal mengupdate transaksi: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(TransactionError('Gagal mengupdate transaksi: ${e.toString()}'));
-      }
-    }
-  }
+  ) => _runOperation(
+    emit,
+    () => _repository.updateTransaction(event.transaction),
+    'Transaksi berhasil diupdate',
+    'Gagal mengupdate transaksi',
+  );
 
   Future<void> _onDeleteTransaction(
     DeleteTransactionEvent event,
     Emitter<TransactionState> emit,
+  ) => _runOperation(
+    emit,
+    () => _repository.deleteTransaction(event.id),
+    'Transaksi berhasil dihapus',
+    'Gagal menghapus transaksi',
+  );
+
+  // Always emits a TransactionOperationSuccess/Failure. Previously the result
+  // was only emitted when the state was already TransactionLoaded; before the
+  // first load finished (or after a load error) the form, which listens only
+  // for these two states, spun forever. When the bloc isn't loaded yet the
+  // result is built on an empty TransactionLoaded and the previous state is
+  // restored right after, so the list keeps its loading/error view.
+  // The base state is read after the await so that a fresher list emitted
+  // by the watch stream meanwhile isn't overwritten.
+  Future<void> _runOperation(
+    Emitter<TransactionState> emit,
+    Future<void> Function() operation,
+    String successMessage,
+    String failurePrefix,
   ) async {
     try {
-      await _repository.deleteTransaction(event.id);
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationSuccess(
-            state as TransactionLoaded,
-            'Transaksi berhasil dihapus',
-          ),
-        );
-      }
+      await operation();
+      final previous = state;
+      emit(
+        TransactionOperationSuccess(
+          previous is TransactionLoaded ? previous : const TransactionLoaded(),
+          successMessage,
+        ),
+      );
+      if (previous is! TransactionLoaded) emit(previous);
     } catch (e) {
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationFailure(
-            state as TransactionLoaded,
-            'Gagal menghapus transaksi: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(TransactionError('Gagal menghapus transaksi: ${e.toString()}'));
-      }
+      final previous = state;
+      emit(
+        TransactionOperationFailure(
+          previous is TransactionLoaded ? previous : const TransactionLoaded(),
+          '$failurePrefix: ${e.toString()}',
+        ),
+      );
+      if (previous is! TransactionLoaded) emit(previous);
     }
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:drift/drift.dart';
 import 'package:injectable/injectable.dart';
+import 'package:intl/intl.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/domain/entities/qurban.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as tx_domain;
@@ -13,6 +14,11 @@ import 'package:uuid/uuid.dart';
 class QurbanRepositoryImpl implements QurbanRepository {
   static const _qurbanCategory = 'Iuran Qurban';
   static const _uuid = Uuid();
+  static final _rupiah = NumberFormat.currency(
+    locale: 'id',
+    symbol: 'Rp ',
+    decimalDigits: 0,
+  );
 
   final AppDatabase _db;
   final AuditLogRepository _auditLogRepository;
@@ -36,6 +42,10 @@ class QurbanRepositoryImpl implements QurbanRepository {
     final controller = StreamController<List<QurbanParticipantProgress>>();
     StreamSubscription? participantSub;
     StreamSubscription? paymentSub;
+    // Packages are not part of the progress rows, but QurbanBloc reloads the
+    // package list on every progress emission. Without watching this table a
+    // package change pulled in by sync never reached the UI.
+    StreamSubscription? packageSub;
     var closed = false;
 
     Future<void> emitProgress() async {
@@ -52,11 +62,17 @@ class QurbanRepositoryImpl implements QurbanRepository {
           .select(_db.qurbanPayments)
           .watch()
           .listen((_) => emitProgress(), onError: controller.addError);
+      packageSub = _db
+          .select(_db.qurbanPackages)
+          .watch()
+          .skip(1) // initial snapshot already covered by the tables above
+          .listen((_) => emitProgress(), onError: controller.addError);
     };
     controller.onCancel = () async {
       closed = true;
       await participantSub?.cancel();
       await paymentSub?.cancel();
+      await packageSub?.cancel();
     };
 
     return controller.stream;
@@ -361,8 +377,13 @@ class QurbanRepositoryImpl implements QurbanRepository {
       final existingPayments = await (_db.select(_db.qurbanPayments)
             ..where((t) => t.participantId.equals(payment.participantId))
             ..where((t) => t.amount.equals(payment.amount))
+            // Half-open [startOfDay, startOfNextDay): BETWEEN is inclusive on
+            // both ends, so a payment dated exactly midnight of the NEXT day
+            // (the date picker yields midnight) was treated as a duplicate.
             ..where(
-              (t) => t.paymentDate.isBetweenValues(startOfDay, endOfDay),
+              (t) =>
+                  t.paymentDate.isBiggerOrEqualValue(startOfDay) &
+                  t.paymentDate.isSmallerThanValue(endOfDay),
             )
             ..where(
               (t) => t.syncStatus.isNotValue(
@@ -375,6 +396,8 @@ class QurbanRepositoryImpl implements QurbanRepository {
           'Pembayaran dengan nominal yang sama untuk tanggal ini sudah ada.',
         );
       }
+
+      await _ensureWithinRemaining(participant, payment.amount);
 
       final paymentRemoteId = payment.remoteId ?? _uuid.v4();
       final transactionRemoteId = _uuid.v4();
@@ -431,6 +454,11 @@ class QurbanRepositoryImpl implements QurbanRepository {
       if (existing == null) return;
 
       final participant = await _getParticipantOrThrow(payment.participantId);
+      await _ensureWithinRemaining(
+        participant,
+        payment.amount,
+        excludePaymentId: existing.id,
+      );
       final paymentRemoteId =
           existing.remoteId ?? payment.remoteId ?? _uuid.v4();
       // Recover the link before assuming there isn't one, otherwise editing a
@@ -585,6 +613,44 @@ class QurbanRepositoryImpl implements QurbanRepository {
           syncStatus: const Value(tx_domain.SyncStatus.pendingDelete),
           updatedAt: Value(DateTime.now()),
         ),
+      );
+    }
+  }
+
+  /// Rejects a payment that would push the participant past their target.
+  /// When editing, [excludePaymentId] is the payment being replaced, so its
+  /// old amount is not counted as already paid.
+  Future<void> _ensureWithinRemaining(
+    QurbanParticipantEntity participant,
+    double amount, {
+    int? excludePaymentId,
+  }) async {
+    final rows =
+        await (_db.select(_db.qurbanPayments)
+              ..where((t) => t.participantId.equals(participant.id))
+              ..where(
+                (t) => t.syncStatus.isNotValue(
+                  tx_domain.SyncStatus.pendingDelete.index,
+                ),
+              ))
+            .get();
+    final paid = rows
+        .where((r) => excludePaymentId == null || r.id != excludePaymentId)
+        .fold<double>(0, (sum, r) => sum + r.amount);
+    final target = participant.monthlyAmount * participant.totalMonths;
+    final remaining = target - paid;
+    // Small tolerance so floating-point noise on decimal amounts doesn't
+    // reject a payment that exactly settles the balance.
+    if (amount > remaining + 0.005) {
+      if (remaining <= 0.005) {
+        throw Exception(
+          'Peserta ${participant.name} sudah lunas; '
+          'pembayaran tambahan tidak dapat dicatat.',
+        );
+      }
+      throw Exception(
+        'Nominal pembayaran melebihi sisa tagihan peserta '
+        '(sisa ${_rupiah.format(remaining)}).',
       );
     }
   }

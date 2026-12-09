@@ -393,15 +393,35 @@ void main() {
         expect(progress.paidAmount, 1000000);
         expect(progress.remainingAmount, 1500000);
 
+        // Paying more than the remaining 1.500.000 is rejected locally.
+        await expectLater(
+          qurbanRepository.addPayment(
+            QurbanPayment(
+              participantId: participant.id!,
+              amount: 1600000,
+              paymentDate: DateTime.now(),
+            ),
+          ),
+          throwsA(isA<Exception>()),
+        );
+
         await qurbanRepository.addPayment(
           QurbanPayment(
             participantId: participant.id!,
-            amount: 1600000,
+            amount: 1500000,
             paymentDate: DateTime.now(),
           ),
         );
         progress = (await qurbanRepository.getParticipantProgress()).single;
-        expect(progress.paidAmount, 2600000);
+        expect(progress.paidAmount, 2500000);
+        expect(progress.status, QurbanProgressStatus.paidOff);
+
+        // Overpaid can still arise when the target is lowered afterwards.
+        await qurbanRepository.updateParticipant(
+          participant.copyWith(monthlyAmount: 200000),
+        );
+        progress = (await qurbanRepository.getParticipantProgress()).single;
+        expect(progress.paidAmount, 2500000);
         expect(progress.status, QurbanProgressStatus.overpaid);
       },
     );
