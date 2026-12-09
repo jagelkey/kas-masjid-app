@@ -15,6 +15,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:drift/drift.dart';
 import 'package:path/path.dart' as p;
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 class SyncResult {
@@ -26,6 +27,16 @@ class SyncResult {
   factory SyncResult.success() => SyncResult(isSuccess: true);
   factory SyncResult.failure(List<String> errors) =>
       SyncResult(isSuccess: false, errors: errors);
+}
+
+/// The server refused a write in a way a retry cannot fix (e.g. RLS silently
+/// filtered a soft-delete).
+class SyncRejectedException implements Exception {
+  final String message;
+  const SyncRejectedException(this.message);
+
+  @override
+  String toString() => message;
 }
 
 @lazySingleton
@@ -75,9 +86,7 @@ class SyncService {
         await (_db.update(
           _db.auditLogs,
         )..where((r) => r.id.equals(log.id))).write(
-          AuditLogsCompanion(
-            syncStatus: Value(domain.SyncStatus.synced),
-          ),
+          AuditLogsCompanion(syncStatus: Value(domain.SyncStatus.synced)),
         );
       } catch (e) {
         final msg = 'Gagal sync audit log ${log.id}: $e';
@@ -90,14 +99,16 @@ class SyncService {
 
   Future<List<String>> _pullAuditLogs() async {
     final errors = <String>[];
+    String? newestInsertedAt;
     try {
-      // Cursor-based on created_at (audit logs are append-only, never
-      // updated). Note created_at is client-supplied, so an entry another
-      // device wrote offline long ago can land behind the cursor; the
-      // overlap window in _pullPages only partly covers that.
-      await _pullPages('audit_logs', cursorColumn: 'created_at', (
-        remote,
-      ) async {
+      // Cursor on the SERVER-stamped inserted_at (migration 20260721), not
+      // the client-supplied created_at: a log another device wrote offline
+      // long ago and uploaded late has an old created_at and used to land
+      // behind the cursor forever. Projects without that migration yet fall
+      // back to created_at.
+      Future<bool> onRow(Map<String, dynamic> remote) async {
+        final inserted = remote['inserted_at']?.toString();
+        if (inserted != null) newestInsertedAt = inserted;
         {
           final remoteId = remote['id'] as String;
           final localRows = await (_db.select(
@@ -123,13 +134,74 @@ class SyncService {
           }
         }
         return true;
-      });
+      }
+
+      try {
+        await _pullPages('audit_logs', onRow, cursorColumn: 'inserted_at');
+      } on PostgrestException catch (e) {
+        if (e.code != '42703') rethrow; // undefined column: old schema
+        _pullCursors = {
+          ..._pullCursors,
+          'audit_logs': await _maxSyncedTimestamp(
+            _db.auditLogs,
+            _db.auditLogs.createdAt,
+            _db.auditLogs.syncStatus,
+          ),
+        };
+        await _pullPages('audit_logs', onRow, cursorColumn: 'created_at');
+      }
     } catch (e) {
       final msg = 'Gagal pull audit logs: $e';
       debugPrint(msg);
       errors.add(msg);
+    } finally {
+      // Persist progress even after a partial pull: rows arrive in cursor
+      // order, so everything up to newestInsertedAt is stored locally.
+      final newest = newestInsertedAt;
+      if (newest != null) await _saveAuditCursor(newest);
     }
     return errors;
+  }
+
+  String get _auditCursorKey => 'sync_cursor.audit_logs.${Env.supabaseUrl}';
+
+  /// The audit-log cursor lives outside Drift because it is a SERVER
+  /// timestamp (inserted_at) that no local column stores.
+  Future<DateTime?> _loadAuditCursor() async {
+    try {
+      // A wiped/fresh local log table must re-pull everything regardless of
+      // what an earlier install remembered.
+      final anySynced =
+          await (_db.select(_db.auditLogs)
+                ..where(
+                  (t) => t.syncStatus.equals(domain.SyncStatus.synced.index),
+                )
+                ..limit(1))
+              .getSingleOrNull();
+      if (anySynced == null) return null;
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_auditCursorKey);
+      if (saved != null) return DateTime.tryParse(saved);
+    } catch (e) {
+      debugPrint('Audit cursor unavailable: $e');
+    }
+    // First run on this version: fall back to the (client) created_at max.
+    // Older server rows all share inserted_at = migration time, so this
+    // re-downloads them once (deduped by id) and recovers any missed logs.
+    return _maxSyncedTimestamp(
+      _db.auditLogs,
+      _db.auditLogs.createdAt,
+      _db.auditLogs.syncStatus,
+    );
+  }
+
+  Future<void> _saveAuditCursor(String insertedAt) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_auditCursorKey, insertedAt);
+    } catch (e) {
+      debugPrint('Could not save audit cursor: $e');
+    }
   }
 
   final AppDatabase _db;
@@ -267,11 +339,7 @@ class SyncService {
       _db.users.updatedAt,
       _db.users.syncStatus,
     ),
-    'audit_logs': await _maxSyncedTimestamp(
-      _db.auditLogs,
-      _db.auditLogs.createdAt,
-      _db.auditLogs.syncStatus,
-    ),
+    'audit_logs': await _loadAuditCursor(),
   };
 
   /// UTC ISO-8601 with a `Z` suffix -- never a bare local time, and never a
@@ -312,6 +380,121 @@ class SyncService {
     }
   }
 
+  // --- Push bookkeeping (schema v8: local_revision / sync_error) -------------
+
+  /// Rows the server permanently rejected at their current revision are not
+  /// retried until they change again (see [SyncTracking]).
+  static const _notRejectedSql =
+      '(sync_error IS NULL OR sync_error_revision IS NOT local_revision)';
+
+  Expression<bool> _notRejected() =>
+      const CustomExpression<bool>(_notRejectedSql);
+
+  /// Errors that will fail identically on every retry: permission (RLS),
+  /// constraint/data violations, ".single()" matching no row, and our own
+  /// verified-delete refusal. Network/timeouts and "dependency not synced
+  /// yet" are NOT permanent.
+  bool _isPermanentRejection(Object e) {
+    if (e is SyncRejectedException) return true;
+    if (e is PostgrestException) {
+      final code = e.code ?? '';
+      return code == '42501' ||
+          code == 'PGRST116' ||
+          code.startsWith('23') ||
+          code.startsWith('22');
+    }
+    return false;
+  }
+
+  /// Records a permanent rejection on the row (at the revision that was
+  /// pushed) so it stops failing every sync and shows up in Sync Center.
+  Future<void> _recordRejection(
+    TableInfo table,
+    int localId,
+    int revision,
+    Object error,
+  ) async {
+    final message = error is PostgrestException
+        ? '${error.message}${error.code == null ? '' : ' (${error.code})'}'
+        : error.toString().replaceFirst('Exception: ', '');
+    await _db.customUpdate(
+      'UPDATE ${table.actualTableName} '
+      'SET sync_error = ?, sync_error_revision = ? WHERE id = ?',
+      variables: [
+        Variable.withString(message),
+        Variable.withInt(revision),
+        Variable.withInt(localId),
+      ],
+      updates: {table},
+    );
+  }
+
+  /// Handles a push failure: permanent rejections are recorded on the row,
+  /// everything else is reported for retry. Returns the message to surface.
+  Future<String> _pushFailed(
+    TableInfo table,
+    int localId,
+    int revision,
+    String label,
+    Object error,
+  ) async {
+    if (_isPermanentRejection(error)) {
+      await _recordRejection(table, localId, revision, error);
+      return '$label ditolak server (lihat Sync Center): $error';
+    }
+    return '$label: $error';
+  }
+
+  /// Marks a pushed row synced -- but only if it was not edited while the
+  /// upload was in flight. Otherwise the row stays pending (a pendingCreate
+  /// becomes pendingUpdate, since the server now has it) so the newer edit is
+  /// pushed next time instead of being silently dropped. Returns true when
+  /// the row was marked synced.
+  Future<bool> _commitPush(
+    TableInfo table, {
+    required int localId,
+    required int revision,
+    required Future<void> Function() markSynced,
+    String? remoteId,
+  }) {
+    final name = table.actualTableName;
+    return _db.transaction(() async {
+      final row = await _db
+          .customSelect(
+            'SELECT local_revision FROM $name WHERE id = ?',
+            variables: [Variable.withInt(localId)],
+            readsFrom: {table},
+          )
+          .getSingleOrNull();
+      if (row == null) return false; // deleted locally meanwhile
+      if (row.read<int>('local_revision') == revision) {
+        await markSynced();
+        await _db.customUpdate(
+          'UPDATE $name SET sync_error = NULL, sync_error_revision = NULL '
+          'WHERE id = ?',
+          variables: [Variable.withInt(localId)],
+          updates: {table},
+        );
+        return true;
+      }
+      await _db.customUpdate(
+        'UPDATE $name SET '
+        'sync_status = CASE WHEN sync_status = ? THEN ? ELSE sync_status END, '
+        'remote_id = COALESCE(remote_id, ?), '
+        'sync_error = NULL, sync_error_revision = NULL '
+        'WHERE id = ?',
+        variables: [
+          Variable.withInt(domain.SyncStatus.pendingCreate.index),
+          Variable.withInt(domain.SyncStatus.pendingUpdate.index),
+          Variable<String>(remoteId),
+          Variable.withInt(localId),
+        ],
+        updates: {table},
+      );
+      return false;
+    });
+  }
+
   /// Soft-deletes one row on the server and reports whether it actually
   /// matched. RLS silently filters rows the caller may not modify, so a bare
   /// update().eq() "succeeds" with 0 rows -- and the caller used to delete
@@ -332,7 +515,7 @@ class SyncService {
           .eq('id', remoteId)
           .maybeSingle();
       if (existing == null) return;
-      throw Exception(
+      throw SyncRejectedException(
         'server menolak penghapusan (data tidak ditemukan atau role Anda '
         'tidak berhak menghapusnya)',
       );
@@ -423,7 +606,9 @@ class SyncService {
     final errors = <String>[];
     final pending =
         await (_db.select(_db.transactions)..where(
-              (t) => t.syncStatus.isNotValue(domain.SyncStatus.synced.index),
+              (t) =>
+                  t.syncStatus.isNotValue(domain.SyncStatus.synced.index) &
+                  _notRejected(),
             ))
             .get();
 
@@ -502,30 +687,39 @@ class SyncService {
               .select()
               .single();
 
-          await (_db.update(
+          await _commitPush(
             _db.transactions,
-          )..where((r) => r.id.equals(t.id))).write(
-            TransactionsCompanion(
-              remoteId: Value(response['id']),
-              syncStatus: Value(
-                hasUploadError
-                    ? domain.SyncStatus.pendingUpdate
-                    : domain.SyncStatus.synced,
-              ),
-              proofUrls: Value(mergedUrls),
-              proofPaths: Value(
-                hasUploadError
-                    ? t.proofPaths
-                          .where(
-                            (p) => !uploadedUrls.any(
-                              (u) => u.contains(p.split('/').last),
-                            ),
-                          )
-                          .toList()
-                    : [],
-              ),
-              updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-            ),
+            localId: t.id,
+            revision: t.localRevision,
+            remoteId: syncRemoteId,
+            markSynced: () =>
+                (_db.update(
+                  _db.transactions,
+                )..where((r) => r.id.equals(t.id))).write(
+                  TransactionsCompanion(
+                    remoteId: Value(response['id']),
+                    syncStatus: Value(
+                      hasUploadError
+                          ? domain.SyncStatus.pendingUpdate
+                          : domain.SyncStatus.synced,
+                    ),
+                    proofUrls: Value(mergedUrls),
+                    proofPaths: Value(
+                      hasUploadError
+                          ? t.proofPaths
+                                .where(
+                                  (p) => !uploadedUrls.any(
+                                    (u) => u.contains(p.split('/').last),
+                                  ),
+                                )
+                                .toList()
+                          : [],
+                    ),
+                    updatedAt: Value(
+                      DateTime.tryParse(response['updated_at'] ?? ''),
+                    ),
+                  ),
+                ),
           );
         } else if (t.syncStatus == domain.SyncStatus.pendingUpdate &&
             t.remoteId != null) {
@@ -578,29 +772,37 @@ class SyncService {
             continue;
           }
 
-          await (_db.update(
+          await _commitPush(
             _db.transactions,
-          )..where((r) => r.id.equals(t.id))).write(
-            TransactionsCompanion(
-              syncStatus: Value(
-                hasUploadError
-                    ? domain.SyncStatus.pendingUpdate
-                    : domain.SyncStatus.synced,
-              ),
-              proofUrls: Value(mergedUrls),
-              proofPaths: Value(
-                hasUploadError
-                    ? t.proofPaths
-                          .where(
-                            (p) => !uploadedUrls.any(
-                              (u) => u.contains(p.split('/').last),
-                            ),
-                          )
-                          .toList()
-                    : [],
-              ),
-              updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-            ),
+            localId: t.id,
+            revision: t.localRevision,
+            markSynced: () =>
+                (_db.update(
+                  _db.transactions,
+                )..where((r) => r.id.equals(t.id))).write(
+                  TransactionsCompanion(
+                    syncStatus: Value(
+                      hasUploadError
+                          ? domain.SyncStatus.pendingUpdate
+                          : domain.SyncStatus.synced,
+                    ),
+                    proofUrls: Value(mergedUrls),
+                    proofPaths: Value(
+                      hasUploadError
+                          ? t.proofPaths
+                                .where(
+                                  (p) => !uploadedUrls.any(
+                                    (u) => u.contains(p.split('/').last),
+                                  ),
+                                )
+                                .toList()
+                          : [],
+                    ),
+                    updatedAt: Value(
+                      DateTime.tryParse(response['updated_at'] ?? ''),
+                    ),
+                  ),
+                ),
           );
         } else if (t.syncStatus == domain.SyncStatus.pendingDelete) {
           if (t.remoteId != null) {
@@ -615,7 +817,13 @@ class SyncService {
           )..where((r) => r.id.equals(t.id))).go();
         }
       } catch (e) {
-        final msg = 'Gagal sync transaksi ${t.category}: $e';
+        final msg = await _pushFailed(
+          _db.transactions,
+          t.id,
+          t.localRevision,
+          'Gagal sync transaksi ${t.category}',
+          e,
+        );
         debugPrint(msg);
         errors.add(msg);
       }
@@ -638,8 +846,7 @@ class SyncService {
           // locally (only when we hold no unsynced local edit of our own)
           // instead of re-inserting/updating it below.
           if (remote['deleted_at'] != null) {
-            if (local != null &&
-                local.syncStatus == domain.SyncStatus.synced) {
+            if (local != null && local.syncStatus == domain.SyncStatus.synced) {
               await (_db.delete(
                 _db.transactions,
               )..where((r) => r.id.equals(local.id))).go();
@@ -740,7 +947,9 @@ class SyncService {
     final errors = <String>[];
     final pending =
         await (_db.select(_db.qurbanPackages)..where(
-              (t) => t.syncStatus.isNotValue(domain.SyncStatus.synced.index),
+              (t) =>
+                  t.syncStatus.isNotValue(domain.SyncStatus.synced.index) &
+                  _notRejected(),
             ))
             .get();
 
@@ -785,14 +994,22 @@ class SyncService {
             continue;
           }
 
-          await (_db.update(
+          await _commitPush(
             _db.qurbanPackages,
-          )..where((r) => r.id.equals(package.id))).write(
-            QurbanPackagesCompanion(
-              remoteId: Value(response['id']),
-              syncStatus: Value(domain.SyncStatus.synced),
-              updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-            ),
+            localId: package.id,
+            revision: package.localRevision,
+            markSynced: () =>
+                (_db.update(
+                  _db.qurbanPackages,
+                )..where((r) => r.id.equals(package.id))).write(
+                  QurbanPackagesCompanion(
+                    remoteId: Value(response['id']),
+                    syncStatus: Value(domain.SyncStatus.synced),
+                    updatedAt: Value(
+                      DateTime.tryParse(response['updated_at'] ?? ''),
+                    ),
+                  ),
+                ),
           );
           continue;
         }
@@ -835,19 +1052,34 @@ class SyncService {
         // the real values down over the local placeholder.
         final inserted = rows.isEmpty ? null : rows.first;
 
-        await (_db.update(
+        await _commitPush(
           _db.qurbanPackages,
-        )..where((r) => r.id.equals(package.id))).write(
-          QurbanPackagesCompanion(
-            remoteId: Value(inserted?['id'] as String? ?? remoteId),
-            syncStatus: Value(domain.SyncStatus.synced),
-            updatedAt: Value(
-              DateTime.tryParse(inserted?['updated_at']?.toString() ?? ''),
-            ),
-          ),
+          localId: package.id,
+          revision: package.localRevision,
+          remoteId: remoteId,
+          markSynced: () =>
+              (_db.update(
+                _db.qurbanPackages,
+              )..where((r) => r.id.equals(package.id))).write(
+                QurbanPackagesCompanion(
+                  remoteId: Value(inserted?['id'] as String? ?? remoteId),
+                  syncStatus: Value(domain.SyncStatus.synced),
+                  updatedAt: Value(
+                    DateTime.tryParse(
+                      inserted?['updated_at']?.toString() ?? '',
+                    ),
+                  ),
+                ),
+              ),
         );
       } catch (e) {
-        final msg = 'Gagal sync paket qurban ${package.name}: $e';
+        final msg = await _pushFailed(
+          _db.qurbanPackages,
+          package.id,
+          package.localRevision,
+          'Gagal sync paket qurban ${package.name}',
+          e,
+        );
         debugPrint(msg);
         errors.add(msg);
       }
@@ -870,8 +1102,7 @@ class SyncService {
           // locally (only when we hold no unsynced local edit of our own)
           // instead of re-inserting/updating it below.
           if (remote['deleted_at'] != null) {
-            if (local != null &&
-                local.syncStatus == domain.SyncStatus.synced) {
+            if (local != null && local.syncStatus == domain.SyncStatus.synced) {
               await (_db.delete(
                 _db.qurbanPackages,
               )..where((r) => r.id.equals(local.id))).go();
@@ -928,7 +1159,9 @@ class SyncService {
     final errors = <String>[];
     final pending =
         await (_db.select(_db.qurbanParticipants)..where(
-              (t) => t.syncStatus.isNotValue(domain.SyncStatus.synced.index),
+              (t) =>
+                  t.syncStatus.isNotValue(domain.SyncStatus.synced.index) &
+                  _notRejected(),
             ))
             .get();
 
@@ -998,7 +1231,13 @@ class SyncService {
           _db.qurbanParticipants,
         )..where((r) => r.id.equals(participant.id))).go();
       } catch (e) {
-        final msg = 'Gagal hapus peserta qurban ${participant.name}: $e';
+        final msg = await _pushFailed(
+          _db.qurbanParticipants,
+          participant.id,
+          participant.localRevision,
+          'Gagal hapus peserta qurban ${participant.name}',
+          e,
+        );
         debugPrint(msg);
         errors.add(msg);
       }
@@ -1033,20 +1272,30 @@ class SyncService {
       'total_months': p.totalMonths,
     };
 
+    Future<void> commit(QurbanParticipantEntity p, String? updatedAt) =>
+        _commitPush(
+          _db.qurbanParticipants,
+          localId: p.id,
+          revision: p.localRevision,
+          remoteId: effectiveRemoteId[p.id],
+          markSynced: () =>
+              (_db.update(
+                _db.qurbanParticipants,
+              )..where((r) => r.id.equals(p.id))).write(
+                QurbanParticipantsCompanion(
+                  syncStatus: Value(domain.SyncStatus.synced),
+                  updatedAt: Value(DateTime.tryParse(updatedAt ?? '')),
+                ),
+              ),
+        );
+
     Future<void> pushOne(QurbanParticipantEntity p) async {
       final response = await _supabase!
           .from('qurban_participants')
           .upsert(toPayload(p))
           .select()
           .single();
-      await (_db.update(
-        _db.qurbanParticipants,
-      )..where((r) => r.id.equals(p.id))).write(
-        QurbanParticipantsCompanion(
-          syncStatus: Value(domain.SyncStatus.synced),
-          updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-        ),
-      );
+      await commit(p, response['updated_at'] as String?);
     }
 
     for (var i = 0; i < toUpsert.length; i += chunkSize) {
@@ -1065,23 +1314,20 @@ class SyncService {
             row['id'] as String: row['updated_at'] as String?,
         };
         for (final p in chunk) {
-          await (_db.update(
-            _db.qurbanParticipants,
-          )..where((r) => r.id.equals(p.id))).write(
-            QurbanParticipantsCompanion(
-              syncStatus: Value(domain.SyncStatus.synced),
-              updatedAt: Value(
-                DateTime.tryParse(updatedAtById[effectiveRemoteId[p.id]] ?? ''),
-              ),
-            ),
-          );
+          await commit(p, updatedAtById[effectiveRemoteId[p.id]]);
         }
       } catch (e) {
         for (final p in chunk) {
           try {
             await pushOne(p);
           } catch (e2) {
-            final msg = 'Gagal sync peserta qurban ${p.name}: $e2';
+            final msg = await _pushFailed(
+              _db.qurbanParticipants,
+              p.id,
+              p.localRevision,
+              'Gagal sync peserta qurban ${p.name}',
+              e2,
+            );
             debugPrint(msg);
             errors.add(msg);
           }
@@ -1107,8 +1353,7 @@ class SyncService {
           // locally (only when we hold no unsynced local edit of our own)
           // instead of re-inserting/updating it below.
           if (remote['deleted_at'] != null) {
-            if (local != null &&
-                local.syncStatus == domain.SyncStatus.synced) {
+            if (local != null && local.syncStatus == domain.SyncStatus.synced) {
               // Money this device received offline for this participant has
               // not been pushed yet. Deleting the participant here would
               // strand those payments (their push needs the participant)
@@ -1200,7 +1445,9 @@ class SyncService {
     final errors = <String>[];
     final pending =
         await (_db.select(_db.qurbanPayments)..where(
-              (t) => t.syncStatus.isNotValue(domain.SyncStatus.synced.index),
+              (t) =>
+                  t.syncStatus.isNotValue(domain.SyncStatus.synced.index) &
+                  _notRejected(),
             ))
             .get();
 
@@ -1278,17 +1525,32 @@ class SyncService {
           continue;
         }
 
-        await (_db.update(
+        await _commitPush(
           _db.qurbanPayments,
-        )..where((r) => r.id.equals(payment.id))).write(
-          QurbanPaymentsCompanion(
-            remoteId: Value(response['id']),
-            syncStatus: Value(domain.SyncStatus.synced),
-            updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-          ),
+          localId: payment.id,
+          revision: payment.localRevision,
+          remoteId: remoteId,
+          markSynced: () =>
+              (_db.update(
+                _db.qurbanPayments,
+              )..where((r) => r.id.equals(payment.id))).write(
+                QurbanPaymentsCompanion(
+                  remoteId: Value(response['id']),
+                  syncStatus: Value(domain.SyncStatus.synced),
+                  updatedAt: Value(
+                    DateTime.tryParse(response['updated_at'] ?? ''),
+                  ),
+                ),
+              ),
         );
       } catch (e) {
-        final msg = 'Gagal sync pembayaran qurban ${payment.id}: $e';
+        final msg = await _pushFailed(
+          _db.qurbanPayments,
+          payment.id,
+          payment.localRevision,
+          'Gagal sync pembayaran qurban ${payment.id}',
+          e,
+        );
         debugPrint(msg);
         errors.add(msg);
       }
@@ -1310,9 +1572,7 @@ class SyncService {
             final deletedRows = await (_db.select(
               _db.qurbanPayments,
             )..where((t) => t.remoteId.equals(remoteId))).get();
-            final deletedLocal = deletedRows.isEmpty
-                ? null
-                : deletedRows.first;
+            final deletedLocal = deletedRows.isEmpty ? null : deletedRows.first;
             if (deletedLocal != null &&
                 deletedLocal.syncStatus == domain.SyncStatus.synced) {
               await (_db.delete(
@@ -1380,9 +1640,7 @@ class SyncService {
             await (_db.update(
               _db.qurbanPayments,
             )..where((r) => r.id.equals(local.id))).write(
-              QurbanPaymentsCompanion(
-                transactionId: Value(localTransactionId),
-              ),
+              QurbanPaymentsCompanion(transactionId: Value(localTransactionId)),
             );
           }
 
@@ -1440,7 +1698,9 @@ class SyncService {
     final errors = <String>[];
     final pending =
         await (_db.select(_db.activities)..where(
-              (t) => t.syncStatus.isNotValue(domain.SyncStatus.synced.index),
+              (t) =>
+                  t.syncStatus.isNotValue(domain.SyncStatus.synced.index) &
+                  _notRejected(),
             ))
             .get();
 
@@ -1455,18 +1715,27 @@ class SyncService {
       'pic_name': a.picName,
     };
 
+    Future<void> commit(ActivityEntity a, String? updatedAt) => _commitPush(
+      _db.activities,
+      localId: a.id,
+      revision: a.localRevision,
+      remoteId: a.remoteId,
+      markSynced: () =>
+          (_db.update(_db.activities)..where((r) => r.id.equals(a.id))).write(
+            ActivitiesCompanion(
+              syncStatus: Value(domain.SyncStatus.synced),
+              updatedAt: Value(DateTime.tryParse(updatedAt ?? '')),
+            ),
+          ),
+    );
+
     Future<void> pushOneUpsert(ActivityEntity a) async {
       final response = await _supabase!
           .from('activities')
           .upsert(toPayload(a))
           .select()
           .single();
-      await (_db.update(_db.activities)..where((r) => r.id.equals(a.id))).write(
-        ActivitiesCompanion(
-          syncStatus: Value(domain.SyncStatus.synced),
-          updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-        ),
-      );
+      await commit(a, response['updated_at'] as String?);
     }
 
     // Upsert covers both pendingCreate and pendingUpdate uniformly (each
@@ -1484,20 +1753,7 @@ class SyncService {
           final newRemoteId = const Uuid().v4();
           await (_db.update(_db.activities)..where((r) => r.id.equals(a.id)))
               .write(ActivitiesCompanion(remoteId: Value(newRemoteId)));
-          toUpsert.add(
-            ActivityEntity(
-              id: a.id,
-              remoteId: newRemoteId,
-              title: a.title,
-              description: a.description,
-              type: a.type,
-              date: a.date,
-              picName: a.picName,
-              syncStatus: a.syncStatus,
-              createdAt: a.createdAt,
-              updatedAt: a.updatedAt,
-            ),
-          );
+          toUpsert.add(a.copyWith(remoteId: Value(newRemoteId)));
         } else {
           toUpsert.add(a);
         }
@@ -1520,23 +1776,20 @@ class SyncService {
             row['id'] as String: row['updated_at'] as String?,
         };
         for (final a in chunk) {
-          await (_db.update(
-            _db.activities,
-          )..where((r) => r.id.equals(a.id))).write(
-            ActivitiesCompanion(
-              syncStatus: Value(domain.SyncStatus.synced),
-              updatedAt: Value(
-                DateTime.tryParse(updatedAtById[a.remoteId] ?? ''),
-              ),
-            ),
-          );
+          await commit(a, updatedAtById[a.remoteId]);
         }
       } catch (e) {
         for (final a in chunk) {
           try {
             await pushOneUpsert(a);
           } catch (e2) {
-            final msg = 'Gagal sync kegiatan ${a.title}: $e2';
+            final msg = await _pushFailed(
+              _db.activities,
+              a.id,
+              a.localRevision,
+              'Gagal sync kegiatan ${a.title}',
+              e2,
+            );
             debugPrint(msg);
             errors.add(msg);
           }
@@ -1546,22 +1799,19 @@ class SyncService {
 
     // Deletes, batched the same way.
     final toDelete = pending
-        .where(
-          (a) => a.syncStatus == domain.SyncStatus.pendingDelete,
-        )
+        .where((a) => a.syncStatus == domain.SyncStatus.pendingDelete)
         .toList();
 
     // Separate into items that need server soft-delete (have remoteId)
     // and items that only need local cleanup (no remoteId).
     final toDeleteRemote = toDelete.where((a) => a.remoteId != null).toList();
-    final toDeleteLocalOnly =
-        toDelete.where((a) => a.remoteId == null).toList();
+    final toDeleteLocalOnly = toDelete
+        .where((a) => a.remoteId == null)
+        .toList();
 
     // Clean up local-only records immediately (nothing to sync).
     for (final a in toDeleteLocalOnly) {
-      await (_db.delete(
-        _db.activities,
-      )..where((r) => r.id.equals(a.id))).go();
+      await (_db.delete(_db.activities)..where((r) => r.id.equals(a.id))).go();
     }
 
     for (var i = 0; i < toDeleteRemote.length; i += chunkSize) {
@@ -1596,7 +1846,13 @@ class SyncService {
               _db.activities,
             )..where((r) => r.id.equals(a.id))).go();
           } catch (e2) {
-            final msg = 'Gagal hapus kegiatan ${a.title}: $e2';
+            final msg = await _pushFailed(
+              _db.activities,
+              a.id,
+              a.localRevision,
+              'Gagal hapus kegiatan ${a.title}',
+              e2,
+            );
             debugPrint(msg);
             errors.add(msg);
           }
@@ -1622,8 +1878,7 @@ class SyncService {
           // locally (only when we hold no unsynced local edit of our own)
           // instead of re-inserting/updating it below.
           if (remote['deleted_at'] != null) {
-            if (local != null &&
-                local.syncStatus == domain.SyncStatus.synced) {
+            if (local != null && local.syncStatus == domain.SyncStatus.synced) {
               await (_db.delete(
                 _db.activities,
               )..where((r) => r.id.equals(local.id))).go();
@@ -1683,7 +1938,9 @@ class SyncService {
     final errors = <String>[];
     final pending =
         await (_db.select(_db.mosqueProfiles)..where(
-              (t) => t.syncStatus.isNotValue(domain.SyncStatus.synced.index),
+              (t) =>
+                  t.syncStatus.isNotValue(domain.SyncStatus.synced.index) &
+                  _notRejected(),
             ))
             .get();
 
@@ -1758,25 +2015,34 @@ class SyncService {
               .single();
         }
 
-        await (_db.update(
+        await _commitPush(
           _db.mosqueProfiles,
-        )..where((r) => r.id.equals(p.id))).write(
-          MosqueProfilesCompanion(
-            remoteId: Value(response['id']),
-            syncStatus: Value(
-              logoUploadFailed
-                  ? domain.SyncStatus.pendingUpdate
-                  : domain.SyncStatus.synced,
-            ),
-            // Adopt the durable remote URL locally after a successful upload so
-            // this device stops depending on the local file (which may later be
-            // cleared). _pullMosqueProfile won't repair it -- the remote row
-            // isn't "newer" -- so it has to happen here.
-            logoPath: (!logoUploadFailed && logoUrl != null)
-                ? Value(logoUrl)
-                : const Value.absent(),
-            updatedAt: Value(DateTime.tryParse(response['updated_at'] ?? '')),
-          ),
+          localId: p.id,
+          revision: p.localRevision,
+          remoteId: response['id'] as String?,
+          markSynced: () =>
+              (_db.update(
+                _db.mosqueProfiles,
+              )..where((r) => r.id.equals(p.id))).write(
+                MosqueProfilesCompanion(
+                  remoteId: Value(response['id']),
+                  syncStatus: Value(
+                    logoUploadFailed
+                        ? domain.SyncStatus.pendingUpdate
+                        : domain.SyncStatus.synced,
+                  ),
+                  // Adopt the durable remote URL locally after a successful upload so
+                  // this device stops depending on the local file (which may later be
+                  // cleared). _pullMosqueProfile won't repair it -- the remote row
+                  // isn't "newer" -- so it has to happen here.
+                  logoPath: (!logoUploadFailed && logoUrl != null)
+                      ? Value(logoUrl)
+                      : const Value.absent(),
+                  updatedAt: Value(
+                    DateTime.tryParse(response['updated_at'] ?? ''),
+                  ),
+                ),
+              ),
         );
 
         if (logoUploadFailed) {
@@ -1785,7 +2051,13 @@ class SyncService {
           );
         }
       } catch (e) {
-        final msg = 'Gagal sync profil: $e';
+        final msg = await _pushFailed(
+          _db.mosqueProfiles,
+          p.id,
+          p.localRevision,
+          'Gagal sync profil',
+          e,
+        );
         debugPrint(msg);
         errors.add(msg);
       }
@@ -2067,11 +2339,11 @@ class SyncService {
       final localSynced = !canReconcile
           ? const <UserEntity>[]
           : await (_db.select(_db.users)..where(
-            (t) =>
-                t.syncStatus.equals(domain.SyncStatus.synced.index) &
-                t.remoteId.isNotNull(),
-          ))
-          .get();
+                  (t) =>
+                      t.syncStatus.equals(domain.SyncStatus.synced.index) &
+                      t.remoteId.isNotNull(),
+                ))
+                .get();
       for (final u in localSynced) {
         if (!remoteIds.contains(u.remoteId)) {
           await (_db.delete(_db.users)..where((r) => r.id.equals(u.id))).go();
@@ -2181,13 +2453,13 @@ class SyncService {
                 bytes,
                 fileOptions: const FileOptions(upsert: true),
               );
-          final publicUrl = supabase.storage.from(bucket).getPublicUrl(fileName);
+          final publicUrl = supabase.storage
+              .from(bucket)
+              .getPublicUrl(fileName);
           return publicUrl;
         }
         // Local filesystem paths are not accessible from web context.
-        debugPrint(
-          'Warning: Cannot upload local file from web context: $path',
-        );
+        debugPrint('Warning: Cannot upload local file from web context: $path');
         return null;
       } else {
         final file = File(path);

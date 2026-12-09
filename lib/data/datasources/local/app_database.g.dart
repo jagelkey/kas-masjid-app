@@ -9,6 +9,40 @@ class $TransactionsTable extends Transactions
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $TransactionsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localRevisionMeta = const VerificationMeta(
+    'localRevision',
+  );
+  @override
+  late final GeneratedColumn<int> localRevision = GeneratedColumn<int>(
+    'local_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _syncErrorMeta = const VerificationMeta(
+    'syncError',
+  );
+  @override
+  late final GeneratedColumn<String> syncError = GeneratedColumn<String>(
+    'sync_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _syncErrorRevisionMeta = const VerificationMeta(
+    'syncErrorRevision',
+  );
+  @override
+  late final GeneratedColumn<int> syncErrorRevision = GeneratedColumn<int>(
+    'sync_error_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -167,6 +201,9 @@ class $TransactionsTable extends Transactions
   );
   @override
   List<GeneratedColumn> get $columns => [
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     type,
@@ -194,6 +231,30 @@ class $TransactionsTable extends Transactions
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('local_revision')) {
+      context.handle(
+        _localRevisionMeta,
+        localRevision.isAcceptableOrUnknown(
+          data['local_revision']!,
+          _localRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_error')) {
+      context.handle(
+        _syncErrorMeta,
+        syncError.isAcceptableOrUnknown(data['sync_error']!, _syncErrorMeta),
+      );
+    }
+    if (data.containsKey('sync_error_revision')) {
+      context.handle(
+        _syncErrorRevisionMeta,
+        syncErrorRevision.isAcceptableOrUnknown(
+          data['sync_error_revision']!,
+          _syncErrorRevisionMeta,
+        ),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
@@ -269,6 +330,18 @@ class $TransactionsTable extends Transactions
   TransactionEntity map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return TransactionEntity(
+      localRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}local_revision'],
+      )!,
+      syncError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_error'],
+      ),
+      syncErrorRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}sync_error_revision'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -357,6 +430,9 @@ class $TransactionsTable extends Transactions
 
 class TransactionEntity extends DataClass
     implements Insertable<TransactionEntity> {
+  final int localRevision;
+  final String? syncError;
+  final int? syncErrorRevision;
   final int id;
   final String? remoteId;
   final domain_status.TransactionType type;
@@ -372,6 +448,9 @@ class TransactionEntity extends DataClass
   final DateTime createdAt;
   final DateTime? updatedAt;
   const TransactionEntity({
+    required this.localRevision,
+    this.syncError,
+    this.syncErrorRevision,
     required this.id,
     this.remoteId,
     required this.type,
@@ -390,6 +469,13 @@ class TransactionEntity extends DataClass
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['local_revision'] = Variable<int>(localRevision);
+    if (!nullToAbsent || syncError != null) {
+      map['sync_error'] = Variable<String>(syncError);
+    }
+    if (!nullToAbsent || syncErrorRevision != null) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
       map['remote_id'] = Variable<String>(remoteId);
@@ -433,6 +519,13 @@ class TransactionEntity extends DataClass
 
   TransactionsCompanion toCompanion(bool nullToAbsent) {
     return TransactionsCompanion(
+      localRevision: Value(localRevision),
+      syncError: syncError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncError),
+      syncErrorRevision: syncErrorRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncErrorRevision),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -464,6 +557,9 @@ class TransactionEntity extends DataClass
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return TransactionEntity(
+      localRevision: serializer.fromJson<int>(json['localRevision']),
+      syncError: serializer.fromJson<String?>(json['syncError']),
+      syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       type: $TransactionsTable.$convertertype.fromJson(
@@ -488,6 +584,9 @@ class TransactionEntity extends DataClass
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'localRevision': serializer.toJson<int>(localRevision),
+      'syncError': serializer.toJson<String?>(syncError),
+      'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'type': serializer.toJson<int>(
@@ -510,6 +609,9 @@ class TransactionEntity extends DataClass
   }
 
   TransactionEntity copyWith({
+    int? localRevision,
+    Value<String?> syncError = const Value.absent(),
+    Value<int?> syncErrorRevision = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     domain_status.TransactionType? type,
@@ -525,6 +627,11 @@ class TransactionEntity extends DataClass
     DateTime? createdAt,
     Value<DateTime?> updatedAt = const Value.absent(),
   }) => TransactionEntity(
+    localRevision: localRevision ?? this.localRevision,
+    syncError: syncError.present ? syncError.value : this.syncError,
+    syncErrorRevision: syncErrorRevision.present
+        ? syncErrorRevision.value
+        : this.syncErrorRevision,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     type: type ?? this.type,
@@ -542,6 +649,13 @@ class TransactionEntity extends DataClass
   );
   TransactionEntity copyWithCompanion(TransactionsCompanion data) {
     return TransactionEntity(
+      localRevision: data.localRevision.present
+          ? data.localRevision.value
+          : this.localRevision,
+      syncError: data.syncError.present ? data.syncError.value : this.syncError,
+      syncErrorRevision: data.syncErrorRevision.present
+          ? data.syncErrorRevision.value
+          : this.syncErrorRevision,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       type: data.type.present ? data.type.value : this.type,
@@ -568,6 +682,9 @@ class TransactionEntity extends DataClass
   @override
   String toString() {
     return (StringBuffer('TransactionEntity(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('type: $type, ')
@@ -588,6 +705,9 @@ class TransactionEntity extends DataClass
 
   @override
   int get hashCode => Object.hash(
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     type,
@@ -607,6 +727,9 @@ class TransactionEntity extends DataClass
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is TransactionEntity &&
+          other.localRevision == this.localRevision &&
+          other.syncError == this.syncError &&
+          other.syncErrorRevision == this.syncErrorRevision &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.type == this.type &&
@@ -624,6 +747,9 @@ class TransactionEntity extends DataClass
 }
 
 class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
+  final Value<int> localRevision;
+  final Value<String?> syncError;
+  final Value<int?> syncErrorRevision;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<domain_status.TransactionType> type;
@@ -639,6 +765,9 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
   final Value<DateTime> createdAt;
   final Value<DateTime?> updatedAt;
   const TransactionsCompanion({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.type = const Value.absent(),
@@ -655,6 +784,9 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
     this.updatedAt = const Value.absent(),
   });
   TransactionsCompanion.insert({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required domain_status.TransactionType type,
@@ -674,6 +806,9 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
        category = Value(category),
        date = Value(date);
   static Insertable<TransactionEntity> custom({
+    Expression<int>? localRevision,
+    Expression<String>? syncError,
+    Expression<int>? syncErrorRevision,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<int>? type,
@@ -690,6 +825,9 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
     Expression<DateTime>? updatedAt,
   }) {
     return RawValuesInsertable({
+      if (localRevision != null) 'local_revision': localRevision,
+      if (syncError != null) 'sync_error': syncError,
+      if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (type != null) 'type': type,
@@ -708,6 +846,9 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
   }
 
   TransactionsCompanion copyWith({
+    Value<int>? localRevision,
+    Value<String?>? syncError,
+    Value<int?>? syncErrorRevision,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<domain_status.TransactionType>? type,
@@ -724,6 +865,9 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
     Value<DateTime?>? updatedAt,
   }) {
     return TransactionsCompanion(
+      localRevision: localRevision ?? this.localRevision,
+      syncError: syncError ?? this.syncError,
+      syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       type: type ?? this.type,
@@ -744,6 +888,15 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (localRevision.present) {
+      map['local_revision'] = Variable<int>(localRevision.value);
+    }
+    if (syncError.present) {
+      map['sync_error'] = Variable<String>(syncError.value);
+    }
+    if (syncErrorRevision.present) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
@@ -800,6 +953,9 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
   @override
   String toString() {
     return (StringBuffer('TransactionsCompanion(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('type: $type, ')
@@ -825,6 +981,40 @@ class $ActivitiesTable extends Activities
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $ActivitiesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localRevisionMeta = const VerificationMeta(
+    'localRevision',
+  );
+  @override
+  late final GeneratedColumn<int> localRevision = GeneratedColumn<int>(
+    'local_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _syncErrorMeta = const VerificationMeta(
+    'syncError',
+  );
+  @override
+  late final GeneratedColumn<String> syncError = GeneratedColumn<String>(
+    'sync_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _syncErrorRevisionMeta = const VerificationMeta(
+    'syncErrorRevision',
+  );
+  @override
+  late final GeneratedColumn<int> syncErrorRevision = GeneratedColumn<int>(
+    'sync_error_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -936,6 +1126,9 @@ class $ActivitiesTable extends Activities
   );
   @override
   List<GeneratedColumn> get $columns => [
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     title,
@@ -959,6 +1152,30 @@ class $ActivitiesTable extends Activities
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('local_revision')) {
+      context.handle(
+        _localRevisionMeta,
+        localRevision.isAcceptableOrUnknown(
+          data['local_revision']!,
+          _localRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_error')) {
+      context.handle(
+        _syncErrorMeta,
+        syncError.isAcceptableOrUnknown(data['sync_error']!, _syncErrorMeta),
+      );
+    }
+    if (data.containsKey('sync_error_revision')) {
+      context.handle(
+        _syncErrorRevisionMeta,
+        syncErrorRevision.isAcceptableOrUnknown(
+          data['sync_error_revision']!,
+          _syncErrorRevisionMeta,
+        ),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
@@ -1028,6 +1245,18 @@ class $ActivitiesTable extends Activities
   ActivityEntity map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return ActivityEntity(
+      localRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}local_revision'],
+      )!,
+      syncError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_error'],
+      ),
+      syncErrorRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}sync_error_revision'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -1085,6 +1314,9 @@ class $ActivitiesTable extends Activities
 }
 
 class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
+  final int localRevision;
+  final String? syncError;
+  final int? syncErrorRevision;
   final int id;
   final String? remoteId;
   final String title;
@@ -1096,6 +1328,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   final DateTime createdAt;
   final DateTime? updatedAt;
   const ActivityEntity({
+    required this.localRevision,
+    this.syncError,
+    this.syncErrorRevision,
     required this.id,
     this.remoteId,
     required this.title,
@@ -1110,6 +1345,13 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['local_revision'] = Variable<int>(localRevision);
+    if (!nullToAbsent || syncError != null) {
+      map['sync_error'] = Variable<String>(syncError);
+    }
+    if (!nullToAbsent || syncErrorRevision != null) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
       map['remote_id'] = Variable<String>(remoteId);
@@ -1137,6 +1379,13 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
 
   ActivitiesCompanion toCompanion(bool nullToAbsent) {
     return ActivitiesCompanion(
+      localRevision: Value(localRevision),
+      syncError: syncError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncError),
+      syncErrorRevision: syncErrorRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncErrorRevision),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -1164,6 +1413,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return ActivityEntity(
+      localRevision: serializer.fromJson<int>(json['localRevision']),
+      syncError: serializer.fromJson<String?>(json['syncError']),
+      syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       title: serializer.fromJson<String>(json['title']),
@@ -1182,6 +1434,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'localRevision': serializer.toJson<int>(localRevision),
+      'syncError': serializer.toJson<String?>(syncError),
+      'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'title': serializer.toJson<String>(title),
@@ -1198,6 +1453,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   }
 
   ActivityEntity copyWith({
+    int? localRevision,
+    Value<String?> syncError = const Value.absent(),
+    Value<int?> syncErrorRevision = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     String? title,
@@ -1209,6 +1467,11 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
     DateTime? createdAt,
     Value<DateTime?> updatedAt = const Value.absent(),
   }) => ActivityEntity(
+    localRevision: localRevision ?? this.localRevision,
+    syncError: syncError.present ? syncError.value : this.syncError,
+    syncErrorRevision: syncErrorRevision.present
+        ? syncErrorRevision.value
+        : this.syncErrorRevision,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     title: title ?? this.title,
@@ -1222,6 +1485,13 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   );
   ActivityEntity copyWithCompanion(ActivitiesCompanion data) {
     return ActivityEntity(
+      localRevision: data.localRevision.present
+          ? data.localRevision.value
+          : this.localRevision,
+      syncError: data.syncError.present ? data.syncError.value : this.syncError,
+      syncErrorRevision: data.syncErrorRevision.present
+          ? data.syncErrorRevision.value
+          : this.syncErrorRevision,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       title: data.title.present ? data.title.value : this.title,
@@ -1242,6 +1512,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   @override
   String toString() {
     return (StringBuffer('ActivityEntity(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('title: $title, ')
@@ -1258,6 +1531,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
 
   @override
   int get hashCode => Object.hash(
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     title,
@@ -1273,6 +1549,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is ActivityEntity &&
+          other.localRevision == this.localRevision &&
+          other.syncError == this.syncError &&
+          other.syncErrorRevision == this.syncErrorRevision &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.title == this.title &&
@@ -1286,6 +1565,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
 }
 
 class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
+  final Value<int> localRevision;
+  final Value<String?> syncError;
+  final Value<int?> syncErrorRevision;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<String> title;
@@ -1297,6 +1579,9 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
   final Value<DateTime> createdAt;
   final Value<DateTime?> updatedAt;
   const ActivitiesCompanion({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.title = const Value.absent(),
@@ -1309,6 +1594,9 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
     this.updatedAt = const Value.absent(),
   });
   ActivitiesCompanion.insert({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required String title,
@@ -1323,6 +1611,9 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
        type = Value(type),
        date = Value(date);
   static Insertable<ActivityEntity> custom({
+    Expression<int>? localRevision,
+    Expression<String>? syncError,
+    Expression<int>? syncErrorRevision,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<String>? title,
@@ -1335,6 +1626,9 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
     Expression<DateTime>? updatedAt,
   }) {
     return RawValuesInsertable({
+      if (localRevision != null) 'local_revision': localRevision,
+      if (syncError != null) 'sync_error': syncError,
+      if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (title != null) 'title': title,
@@ -1349,6 +1643,9 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
   }
 
   ActivitiesCompanion copyWith({
+    Value<int>? localRevision,
+    Value<String?>? syncError,
+    Value<int?>? syncErrorRevision,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<String>? title,
@@ -1361,6 +1658,9 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
     Value<DateTime?>? updatedAt,
   }) {
     return ActivitiesCompanion(
+      localRevision: localRevision ?? this.localRevision,
+      syncError: syncError ?? this.syncError,
+      syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       title: title ?? this.title,
@@ -1377,6 +1677,15 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (localRevision.present) {
+      map['local_revision'] = Variable<int>(localRevision.value);
+    }
+    if (syncError.present) {
+      map['sync_error'] = Variable<String>(syncError.value);
+    }
+    if (syncErrorRevision.present) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
@@ -1415,6 +1724,9 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
   @override
   String toString() {
     return (StringBuffer('ActivitiesCompanion(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('title: $title, ')
@@ -1436,6 +1748,40 @@ class $MosqueProfilesTable extends MosqueProfiles
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $MosqueProfilesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localRevisionMeta = const VerificationMeta(
+    'localRevision',
+  );
+  @override
+  late final GeneratedColumn<int> localRevision = GeneratedColumn<int>(
+    'local_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _syncErrorMeta = const VerificationMeta(
+    'syncError',
+  );
+  @override
+  late final GeneratedColumn<String> syncError = GeneratedColumn<String>(
+    'sync_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _syncErrorRevisionMeta = const VerificationMeta(
+    'syncErrorRevision',
+  );
+  @override
+  late final GeneratedColumn<int> syncErrorRevision = GeneratedColumn<int>(
+    'sync_error_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -1517,6 +1863,9 @@ class $MosqueProfilesTable extends MosqueProfiles
   );
   @override
   List<GeneratedColumn> get $columns => [
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     name,
     address,
@@ -1537,6 +1886,30 @@ class $MosqueProfilesTable extends MosqueProfiles
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('local_revision')) {
+      context.handle(
+        _localRevisionMeta,
+        localRevision.isAcceptableOrUnknown(
+          data['local_revision']!,
+          _localRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_error')) {
+      context.handle(
+        _syncErrorMeta,
+        syncError.isAcceptableOrUnknown(data['sync_error']!, _syncErrorMeta),
+      );
+    }
+    if (data.containsKey('sync_error_revision')) {
+      context.handle(
+        _syncErrorRevisionMeta,
+        syncErrorRevision.isAcceptableOrUnknown(
+          data['sync_error_revision']!,
+          _syncErrorRevisionMeta,
+        ),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
@@ -1581,6 +1954,18 @@ class $MosqueProfilesTable extends MosqueProfiles
   MosqueProfileEntity map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return MosqueProfileEntity(
+      localRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}local_revision'],
+      )!,
+      syncError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_error'],
+      ),
+      syncErrorRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}sync_error_revision'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -1627,6 +2012,9 @@ class $MosqueProfilesTable extends MosqueProfiles
 
 class MosqueProfileEntity extends DataClass
     implements Insertable<MosqueProfileEntity> {
+  final int localRevision;
+  final String? syncError;
+  final int? syncErrorRevision;
   final int id;
   final String name;
   final String? address;
@@ -1635,6 +2023,9 @@ class MosqueProfileEntity extends DataClass
   final domain_status.SyncStatus syncStatus;
   final DateTime? updatedAt;
   const MosqueProfileEntity({
+    required this.localRevision,
+    this.syncError,
+    this.syncErrorRevision,
     required this.id,
     required this.name,
     this.address,
@@ -1646,6 +2037,13 @@ class MosqueProfileEntity extends DataClass
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['local_revision'] = Variable<int>(localRevision);
+    if (!nullToAbsent || syncError != null) {
+      map['sync_error'] = Variable<String>(syncError);
+    }
+    if (!nullToAbsent || syncErrorRevision != null) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
     map['id'] = Variable<int>(id);
     map['name'] = Variable<String>(name);
     if (!nullToAbsent || address != null) {
@@ -1670,6 +2068,13 @@ class MosqueProfileEntity extends DataClass
 
   MosqueProfilesCompanion toCompanion(bool nullToAbsent) {
     return MosqueProfilesCompanion(
+      localRevision: Value(localRevision),
+      syncError: syncError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncError),
+      syncErrorRevision: syncErrorRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncErrorRevision),
       id: Value(id),
       name: Value(name),
       address: address == null && nullToAbsent
@@ -1694,6 +2099,9 @@ class MosqueProfileEntity extends DataClass
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return MosqueProfileEntity(
+      localRevision: serializer.fromJson<int>(json['localRevision']),
+      syncError: serializer.fromJson<String?>(json['syncError']),
+      syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
       id: serializer.fromJson<int>(json['id']),
       name: serializer.fromJson<String>(json['name']),
       address: serializer.fromJson<String?>(json['address']),
@@ -1709,6 +2117,9 @@ class MosqueProfileEntity extends DataClass
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'localRevision': serializer.toJson<int>(localRevision),
+      'syncError': serializer.toJson<String?>(syncError),
+      'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
       'id': serializer.toJson<int>(id),
       'name': serializer.toJson<String>(name),
       'address': serializer.toJson<String?>(address),
@@ -1722,6 +2133,9 @@ class MosqueProfileEntity extends DataClass
   }
 
   MosqueProfileEntity copyWith({
+    int? localRevision,
+    Value<String?> syncError = const Value.absent(),
+    Value<int?> syncErrorRevision = const Value.absent(),
     int? id,
     String? name,
     Value<String?> address = const Value.absent(),
@@ -1730,6 +2144,11 @@ class MosqueProfileEntity extends DataClass
     domain_status.SyncStatus? syncStatus,
     Value<DateTime?> updatedAt = const Value.absent(),
   }) => MosqueProfileEntity(
+    localRevision: localRevision ?? this.localRevision,
+    syncError: syncError.present ? syncError.value : this.syncError,
+    syncErrorRevision: syncErrorRevision.present
+        ? syncErrorRevision.value
+        : this.syncErrorRevision,
     id: id ?? this.id,
     name: name ?? this.name,
     address: address.present ? address.value : this.address,
@@ -1740,6 +2159,13 @@ class MosqueProfileEntity extends DataClass
   );
   MosqueProfileEntity copyWithCompanion(MosqueProfilesCompanion data) {
     return MosqueProfileEntity(
+      localRevision: data.localRevision.present
+          ? data.localRevision.value
+          : this.localRevision,
+      syncError: data.syncError.present ? data.syncError.value : this.syncError,
+      syncErrorRevision: data.syncErrorRevision.present
+          ? data.syncErrorRevision.value
+          : this.syncErrorRevision,
       id: data.id.present ? data.id.value : this.id,
       name: data.name.present ? data.name.value : this.name,
       address: data.address.present ? data.address.value : this.address,
@@ -1755,6 +2181,9 @@ class MosqueProfileEntity extends DataClass
   @override
   String toString() {
     return (StringBuffer('MosqueProfileEntity(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('name: $name, ')
           ..write('address: $address, ')
@@ -1767,12 +2196,25 @@ class MosqueProfileEntity extends DataClass
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, name, address, logoPath, remoteId, syncStatus, updatedAt);
+  int get hashCode => Object.hash(
+    localRevision,
+    syncError,
+    syncErrorRevision,
+    id,
+    name,
+    address,
+    logoPath,
+    remoteId,
+    syncStatus,
+    updatedAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is MosqueProfileEntity &&
+          other.localRevision == this.localRevision &&
+          other.syncError == this.syncError &&
+          other.syncErrorRevision == this.syncErrorRevision &&
           other.id == this.id &&
           other.name == this.name &&
           other.address == this.address &&
@@ -1783,6 +2225,9 @@ class MosqueProfileEntity extends DataClass
 }
 
 class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
+  final Value<int> localRevision;
+  final Value<String?> syncError;
+  final Value<int?> syncErrorRevision;
   final Value<int> id;
   final Value<String> name;
   final Value<String?> address;
@@ -1791,6 +2236,9 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
   final Value<domain_status.SyncStatus> syncStatus;
   final Value<DateTime?> updatedAt;
   const MosqueProfilesCompanion({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.name = const Value.absent(),
     this.address = const Value.absent(),
@@ -1800,6 +2248,9 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     this.updatedAt = const Value.absent(),
   });
   MosqueProfilesCompanion.insert({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     required String name,
     this.address = const Value.absent(),
@@ -1809,6 +2260,9 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     this.updatedAt = const Value.absent(),
   }) : name = Value(name);
   static Insertable<MosqueProfileEntity> custom({
+    Expression<int>? localRevision,
+    Expression<String>? syncError,
+    Expression<int>? syncErrorRevision,
     Expression<int>? id,
     Expression<String>? name,
     Expression<String>? address,
@@ -1818,6 +2272,9 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     Expression<DateTime>? updatedAt,
   }) {
     return RawValuesInsertable({
+      if (localRevision != null) 'local_revision': localRevision,
+      if (syncError != null) 'sync_error': syncError,
+      if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
       if (id != null) 'id': id,
       if (name != null) 'name': name,
       if (address != null) 'address': address,
@@ -1829,6 +2286,9 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
   }
 
   MosqueProfilesCompanion copyWith({
+    Value<int>? localRevision,
+    Value<String?>? syncError,
+    Value<int?>? syncErrorRevision,
     Value<int>? id,
     Value<String>? name,
     Value<String?>? address,
@@ -1838,6 +2298,9 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     Value<DateTime?>? updatedAt,
   }) {
     return MosqueProfilesCompanion(
+      localRevision: localRevision ?? this.localRevision,
+      syncError: syncError ?? this.syncError,
+      syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
       id: id ?? this.id,
       name: name ?? this.name,
       address: address ?? this.address,
@@ -1851,6 +2314,15 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (localRevision.present) {
+      map['local_revision'] = Variable<int>(localRevision.value);
+    }
+    if (syncError.present) {
+      map['sync_error'] = Variable<String>(syncError.value);
+    }
+    if (syncErrorRevision.present) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
@@ -1880,6 +2352,9 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
   @override
   String toString() {
     return (StringBuffer('MosqueProfilesCompanion(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('name: $name, ')
           ..write('address: $address, ')
@@ -3022,6 +3497,40 @@ class $QurbanPackagesTable extends QurbanPackages
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $QurbanPackagesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localRevisionMeta = const VerificationMeta(
+    'localRevision',
+  );
+  @override
+  late final GeneratedColumn<int> localRevision = GeneratedColumn<int>(
+    'local_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _syncErrorMeta = const VerificationMeta(
+    'syncError',
+  );
+  @override
+  late final GeneratedColumn<String> syncError = GeneratedColumn<String>(
+    'sync_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _syncErrorRevisionMeta = const VerificationMeta(
+    'syncErrorRevision',
+  );
+  @override
+  late final GeneratedColumn<int> syncErrorRevision = GeneratedColumn<int>(
+    'sync_error_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -3119,6 +3628,9 @@ class $QurbanPackagesTable extends QurbanPackages
   );
   @override
   List<GeneratedColumn> get $columns => [
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     name,
@@ -3140,6 +3652,30 @@ class $QurbanPackagesTable extends QurbanPackages
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('local_revision')) {
+      context.handle(
+        _localRevisionMeta,
+        localRevision.isAcceptableOrUnknown(
+          data['local_revision']!,
+          _localRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_error')) {
+      context.handle(
+        _syncErrorMeta,
+        syncError.isAcceptableOrUnknown(data['sync_error']!, _syncErrorMeta),
+      );
+    }
+    if (data.containsKey('sync_error_revision')) {
+      context.handle(
+        _syncErrorRevisionMeta,
+        syncErrorRevision.isAcceptableOrUnknown(
+          data['sync_error_revision']!,
+          _syncErrorRevisionMeta,
+        ),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
@@ -3195,6 +3731,18 @@ class $QurbanPackagesTable extends QurbanPackages
   QurbanPackageEntity map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return QurbanPackageEntity(
+      localRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}local_revision'],
+      )!,
+      syncError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_error'],
+      ),
+      syncErrorRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}sync_error_revision'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -3245,6 +3793,9 @@ class $QurbanPackagesTable extends QurbanPackages
 
 class QurbanPackageEntity extends DataClass
     implements Insertable<QurbanPackageEntity> {
+  final int localRevision;
+  final String? syncError;
+  final int? syncErrorRevision;
   final int id;
   final String? remoteId;
   final String name;
@@ -3254,6 +3805,9 @@ class QurbanPackageEntity extends DataClass
   final DateTime createdAt;
   final DateTime? updatedAt;
   const QurbanPackageEntity({
+    required this.localRevision,
+    this.syncError,
+    this.syncErrorRevision,
     required this.id,
     this.remoteId,
     required this.name,
@@ -3266,6 +3820,13 @@ class QurbanPackageEntity extends DataClass
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['local_revision'] = Variable<int>(localRevision);
+    if (!nullToAbsent || syncError != null) {
+      map['sync_error'] = Variable<String>(syncError);
+    }
+    if (!nullToAbsent || syncErrorRevision != null) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
       map['remote_id'] = Variable<String>(remoteId);
@@ -3287,6 +3848,13 @@ class QurbanPackageEntity extends DataClass
 
   QurbanPackagesCompanion toCompanion(bool nullToAbsent) {
     return QurbanPackagesCompanion(
+      localRevision: Value(localRevision),
+      syncError: syncError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncError),
+      syncErrorRevision: syncErrorRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncErrorRevision),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -3308,6 +3876,9 @@ class QurbanPackageEntity extends DataClass
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return QurbanPackageEntity(
+      localRevision: serializer.fromJson<int>(json['localRevision']),
+      syncError: serializer.fromJson<String?>(json['syncError']),
+      syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       name: serializer.fromJson<String>(json['name']),
@@ -3324,6 +3895,9 @@ class QurbanPackageEntity extends DataClass
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'localRevision': serializer.toJson<int>(localRevision),
+      'syncError': serializer.toJson<String?>(syncError),
+      'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'name': serializer.toJson<String>(name),
@@ -3338,6 +3912,9 @@ class QurbanPackageEntity extends DataClass
   }
 
   QurbanPackageEntity copyWith({
+    int? localRevision,
+    Value<String?> syncError = const Value.absent(),
+    Value<int?> syncErrorRevision = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     String? name,
@@ -3347,6 +3924,11 @@ class QurbanPackageEntity extends DataClass
     DateTime? createdAt,
     Value<DateTime?> updatedAt = const Value.absent(),
   }) => QurbanPackageEntity(
+    localRevision: localRevision ?? this.localRevision,
+    syncError: syncError.present ? syncError.value : this.syncError,
+    syncErrorRevision: syncErrorRevision.present
+        ? syncErrorRevision.value
+        : this.syncErrorRevision,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     name: name ?? this.name,
@@ -3358,6 +3940,13 @@ class QurbanPackageEntity extends DataClass
   );
   QurbanPackageEntity copyWithCompanion(QurbanPackagesCompanion data) {
     return QurbanPackageEntity(
+      localRevision: data.localRevision.present
+          ? data.localRevision.value
+          : this.localRevision,
+      syncError: data.syncError.present ? data.syncError.value : this.syncError,
+      syncErrorRevision: data.syncErrorRevision.present
+          ? data.syncErrorRevision.value
+          : this.syncErrorRevision,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       name: data.name.present ? data.name.value : this.name,
@@ -3376,6 +3965,9 @@ class QurbanPackageEntity extends DataClass
   @override
   String toString() {
     return (StringBuffer('QurbanPackageEntity(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('name: $name, ')
@@ -3390,6 +3982,9 @@ class QurbanPackageEntity extends DataClass
 
   @override
   int get hashCode => Object.hash(
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     name,
@@ -3403,6 +3998,9 @@ class QurbanPackageEntity extends DataClass
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is QurbanPackageEntity &&
+          other.localRevision == this.localRevision &&
+          other.syncError == this.syncError &&
+          other.syncErrorRevision == this.syncErrorRevision &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.name == this.name &&
@@ -3414,6 +4012,9 @@ class QurbanPackageEntity extends DataClass
 }
 
 class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
+  final Value<int> localRevision;
+  final Value<String?> syncError;
+  final Value<int?> syncErrorRevision;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<String> name;
@@ -3423,6 +4024,9 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
   final Value<DateTime> createdAt;
   final Value<DateTime?> updatedAt;
   const QurbanPackagesCompanion({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.name = const Value.absent(),
@@ -3433,6 +4037,9 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
     this.updatedAt = const Value.absent(),
   });
   QurbanPackagesCompanion.insert({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required String name,
@@ -3444,6 +4051,9 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
   }) : name = Value(name),
        monthlyAmount = Value(monthlyAmount);
   static Insertable<QurbanPackageEntity> custom({
+    Expression<int>? localRevision,
+    Expression<String>? syncError,
+    Expression<int>? syncErrorRevision,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<String>? name,
@@ -3454,6 +4064,9 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
     Expression<DateTime>? updatedAt,
   }) {
     return RawValuesInsertable({
+      if (localRevision != null) 'local_revision': localRevision,
+      if (syncError != null) 'sync_error': syncError,
+      if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (name != null) 'name': name,
@@ -3466,6 +4079,9 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
   }
 
   QurbanPackagesCompanion copyWith({
+    Value<int>? localRevision,
+    Value<String?>? syncError,
+    Value<int?>? syncErrorRevision,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<String>? name,
@@ -3476,6 +4092,9 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
     Value<DateTime?>? updatedAt,
   }) {
     return QurbanPackagesCompanion(
+      localRevision: localRevision ?? this.localRevision,
+      syncError: syncError ?? this.syncError,
+      syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       name: name ?? this.name,
@@ -3490,6 +4109,15 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (localRevision.present) {
+      map['local_revision'] = Variable<int>(localRevision.value);
+    }
+    if (syncError.present) {
+      map['sync_error'] = Variable<String>(syncError.value);
+    }
+    if (syncErrorRevision.present) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
@@ -3522,6 +4150,9 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
   @override
   String toString() {
     return (StringBuffer('QurbanPackagesCompanion(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('name: $name, ')
@@ -3541,6 +4172,40 @@ class $QurbanParticipantsTable extends QurbanParticipants
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $QurbanParticipantsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localRevisionMeta = const VerificationMeta(
+    'localRevision',
+  );
+  @override
+  late final GeneratedColumn<int> localRevision = GeneratedColumn<int>(
+    'local_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _syncErrorMeta = const VerificationMeta(
+    'syncError',
+  );
+  @override
+  late final GeneratedColumn<String> syncError = GeneratedColumn<String>(
+    'sync_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _syncErrorRevisionMeta = const VerificationMeta(
+    'syncErrorRevision',
+  );
+  @override
+  late final GeneratedColumn<int> syncErrorRevision = GeneratedColumn<int>(
+    'sync_error_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -3675,6 +4340,9 @@ class $QurbanParticipantsTable extends QurbanParticipants
   );
   @override
   List<GeneratedColumn> get $columns => [
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     name,
@@ -3700,6 +4368,30 @@ class $QurbanParticipantsTable extends QurbanParticipants
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('local_revision')) {
+      context.handle(
+        _localRevisionMeta,
+        localRevision.isAcceptableOrUnknown(
+          data['local_revision']!,
+          _localRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_error')) {
+      context.handle(
+        _syncErrorMeta,
+        syncError.isAcceptableOrUnknown(data['sync_error']!, _syncErrorMeta),
+      );
+    }
+    if (data.containsKey('sync_error_revision')) {
+      context.handle(
+        _syncErrorRevisionMeta,
+        syncErrorRevision.isAcceptableOrUnknown(
+          data['sync_error_revision']!,
+          _syncErrorRevisionMeta,
+        ),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
@@ -3787,6 +4479,18 @@ class $QurbanParticipantsTable extends QurbanParticipants
   }) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return QurbanParticipantEntity(
+      localRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}local_revision'],
+      )!,
+      syncError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_error'],
+      ),
+      syncErrorRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}sync_error_revision'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -3853,6 +4557,9 @@ class $QurbanParticipantsTable extends QurbanParticipants
 
 class QurbanParticipantEntity extends DataClass
     implements Insertable<QurbanParticipantEntity> {
+  final int localRevision;
+  final String? syncError;
+  final int? syncErrorRevision;
   final int id;
   final String? remoteId;
   final String name;
@@ -3866,6 +4573,9 @@ class QurbanParticipantEntity extends DataClass
   final DateTime createdAt;
   final DateTime? updatedAt;
   const QurbanParticipantEntity({
+    required this.localRevision,
+    this.syncError,
+    this.syncErrorRevision,
     required this.id,
     this.remoteId,
     required this.name,
@@ -3882,6 +4592,13 @@ class QurbanParticipantEntity extends DataClass
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['local_revision'] = Variable<int>(localRevision);
+    if (!nullToAbsent || syncError != null) {
+      map['sync_error'] = Variable<String>(syncError);
+    }
+    if (!nullToAbsent || syncErrorRevision != null) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
       map['remote_id'] = Variable<String>(remoteId);
@@ -3913,6 +4630,13 @@ class QurbanParticipantEntity extends DataClass
 
   QurbanParticipantsCompanion toCompanion(bool nullToAbsent) {
     return QurbanParticipantsCompanion(
+      localRevision: Value(localRevision),
+      syncError: syncError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncError),
+      syncErrorRevision: syncErrorRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncErrorRevision),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -3944,6 +4668,9 @@ class QurbanParticipantEntity extends DataClass
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return QurbanParticipantEntity(
+      localRevision: serializer.fromJson<int>(json['localRevision']),
+      syncError: serializer.fromJson<String?>(json['syncError']),
+      syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       name: serializer.fromJson<String>(json['name']),
@@ -3964,6 +4691,9 @@ class QurbanParticipantEntity extends DataClass
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'localRevision': serializer.toJson<int>(localRevision),
+      'syncError': serializer.toJson<String?>(syncError),
+      'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'name': serializer.toJson<String>(name),
@@ -3982,6 +4712,9 @@ class QurbanParticipantEntity extends DataClass
   }
 
   QurbanParticipantEntity copyWith({
+    int? localRevision,
+    Value<String?> syncError = const Value.absent(),
+    Value<int?> syncErrorRevision = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     String? name,
@@ -3995,6 +4728,11 @@ class QurbanParticipantEntity extends DataClass
     DateTime? createdAt,
     Value<DateTime?> updatedAt = const Value.absent(),
   }) => QurbanParticipantEntity(
+    localRevision: localRevision ?? this.localRevision,
+    syncError: syncError.present ? syncError.value : this.syncError,
+    syncErrorRevision: syncErrorRevision.present
+        ? syncErrorRevision.value
+        : this.syncErrorRevision,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     name: name ?? this.name,
@@ -4010,6 +4748,13 @@ class QurbanParticipantEntity extends DataClass
   );
   QurbanParticipantEntity copyWithCompanion(QurbanParticipantsCompanion data) {
     return QurbanParticipantEntity(
+      localRevision: data.localRevision.present
+          ? data.localRevision.value
+          : this.localRevision,
+      syncError: data.syncError.present ? data.syncError.value : this.syncError,
+      syncErrorRevision: data.syncErrorRevision.present
+          ? data.syncErrorRevision.value
+          : this.syncErrorRevision,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       name: data.name.present ? data.name.value : this.name,
@@ -4036,6 +4781,9 @@ class QurbanParticipantEntity extends DataClass
   @override
   String toString() {
     return (StringBuffer('QurbanParticipantEntity(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('name: $name, ')
@@ -4054,6 +4802,9 @@ class QurbanParticipantEntity extends DataClass
 
   @override
   int get hashCode => Object.hash(
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     name,
@@ -4071,6 +4822,9 @@ class QurbanParticipantEntity extends DataClass
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is QurbanParticipantEntity &&
+          other.localRevision == this.localRevision &&
+          other.syncError == this.syncError &&
+          other.syncErrorRevision == this.syncErrorRevision &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.name == this.name &&
@@ -4087,6 +4841,9 @@ class QurbanParticipantEntity extends DataClass
 
 class QurbanParticipantsCompanion
     extends UpdateCompanion<QurbanParticipantEntity> {
+  final Value<int> localRevision;
+  final Value<String?> syncError;
+  final Value<int?> syncErrorRevision;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<String> name;
@@ -4100,6 +4857,9 @@ class QurbanParticipantsCompanion
   final Value<DateTime> createdAt;
   final Value<DateTime?> updatedAt;
   const QurbanParticipantsCompanion({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.name = const Value.absent(),
@@ -4114,6 +4874,9 @@ class QurbanParticipantsCompanion
     this.updatedAt = const Value.absent(),
   });
   QurbanParticipantsCompanion.insert({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required String name,
@@ -4130,6 +4893,9 @@ class QurbanParticipantsCompanion
        startMonth = Value(startMonth),
        monthlyAmount = Value(monthlyAmount);
   static Insertable<QurbanParticipantEntity> custom({
+    Expression<int>? localRevision,
+    Expression<String>? syncError,
+    Expression<int>? syncErrorRevision,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<String>? name,
@@ -4144,6 +4910,9 @@ class QurbanParticipantsCompanion
     Expression<DateTime>? updatedAt,
   }) {
     return RawValuesInsertable({
+      if (localRevision != null) 'local_revision': localRevision,
+      if (syncError != null) 'sync_error': syncError,
+      if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (name != null) 'name': name,
@@ -4160,6 +4929,9 @@ class QurbanParticipantsCompanion
   }
 
   QurbanParticipantsCompanion copyWith({
+    Value<int>? localRevision,
+    Value<String?>? syncError,
+    Value<int?>? syncErrorRevision,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<String>? name,
@@ -4174,6 +4946,9 @@ class QurbanParticipantsCompanion
     Value<DateTime?>? updatedAt,
   }) {
     return QurbanParticipantsCompanion(
+      localRevision: localRevision ?? this.localRevision,
+      syncError: syncError ?? this.syncError,
+      syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       name: name ?? this.name,
@@ -4192,6 +4967,15 @@ class QurbanParticipantsCompanion
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (localRevision.present) {
+      map['local_revision'] = Variable<int>(localRevision.value);
+    }
+    if (syncError.present) {
+      map['sync_error'] = Variable<String>(syncError.value);
+    }
+    if (syncErrorRevision.present) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
@@ -4236,6 +5020,9 @@ class QurbanParticipantsCompanion
   @override
   String toString() {
     return (StringBuffer('QurbanParticipantsCompanion(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('name: $name, ')
@@ -4259,6 +5046,40 @@ class $QurbanPaymentsTable extends QurbanPayments
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $QurbanPaymentsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localRevisionMeta = const VerificationMeta(
+    'localRevision',
+  );
+  @override
+  late final GeneratedColumn<int> localRevision = GeneratedColumn<int>(
+    'local_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _syncErrorMeta = const VerificationMeta(
+    'syncError',
+  );
+  @override
+  late final GeneratedColumn<String> syncError = GeneratedColumn<String>(
+    'sync_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _syncErrorRevisionMeta = const VerificationMeta(
+    'syncErrorRevision',
+  );
+  @override
+  late final GeneratedColumn<int> syncErrorRevision = GeneratedColumn<int>(
+    'sync_error_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -4372,6 +5193,9 @@ class $QurbanPaymentsTable extends QurbanPayments
   );
   @override
   List<GeneratedColumn> get $columns => [
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     participantId,
@@ -4395,6 +5219,30 @@ class $QurbanPaymentsTable extends QurbanPayments
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('local_revision')) {
+      context.handle(
+        _localRevisionMeta,
+        localRevision.isAcceptableOrUnknown(
+          data['local_revision']!,
+          _localRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_error')) {
+      context.handle(
+        _syncErrorMeta,
+        syncError.isAcceptableOrUnknown(data['sync_error']!, _syncErrorMeta),
+      );
+    }
+    if (data.containsKey('sync_error_revision')) {
+      context.handle(
+        _syncErrorRevisionMeta,
+        syncErrorRevision.isAcceptableOrUnknown(
+          data['sync_error_revision']!,
+          _syncErrorRevisionMeta,
+        ),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
@@ -4470,6 +5318,18 @@ class $QurbanPaymentsTable extends QurbanPayments
   QurbanPaymentEntity map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return QurbanPaymentEntity(
+      localRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}local_revision'],
+      )!,
+      syncError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_error'],
+      ),
+      syncErrorRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}sync_error_revision'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -4528,6 +5388,9 @@ class $QurbanPaymentsTable extends QurbanPayments
 
 class QurbanPaymentEntity extends DataClass
     implements Insertable<QurbanPaymentEntity> {
+  final int localRevision;
+  final String? syncError;
+  final int? syncErrorRevision;
   final int id;
   final String? remoteId;
   final int participantId;
@@ -4539,6 +5402,9 @@ class QurbanPaymentEntity extends DataClass
   final DateTime createdAt;
   final DateTime? updatedAt;
   const QurbanPaymentEntity({
+    required this.localRevision,
+    this.syncError,
+    this.syncErrorRevision,
     required this.id,
     this.remoteId,
     required this.participantId,
@@ -4553,6 +5419,13 @@ class QurbanPaymentEntity extends DataClass
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['local_revision'] = Variable<int>(localRevision);
+    if (!nullToAbsent || syncError != null) {
+      map['sync_error'] = Variable<String>(syncError);
+    }
+    if (!nullToAbsent || syncErrorRevision != null) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
       map['remote_id'] = Variable<String>(remoteId);
@@ -4580,6 +5453,13 @@ class QurbanPaymentEntity extends DataClass
 
   QurbanPaymentsCompanion toCompanion(bool nullToAbsent) {
     return QurbanPaymentsCompanion(
+      localRevision: Value(localRevision),
+      syncError: syncError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncError),
+      syncErrorRevision: syncErrorRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncErrorRevision),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -4605,6 +5485,9 @@ class QurbanPaymentEntity extends DataClass
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return QurbanPaymentEntity(
+      localRevision: serializer.fromJson<int>(json['localRevision']),
+      syncError: serializer.fromJson<String?>(json['syncError']),
+      syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       participantId: serializer.fromJson<int>(json['participantId']),
@@ -4623,6 +5506,9 @@ class QurbanPaymentEntity extends DataClass
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'localRevision': serializer.toJson<int>(localRevision),
+      'syncError': serializer.toJson<String?>(syncError),
+      'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'participantId': serializer.toJson<int>(participantId),
@@ -4639,6 +5525,9 @@ class QurbanPaymentEntity extends DataClass
   }
 
   QurbanPaymentEntity copyWith({
+    int? localRevision,
+    Value<String?> syncError = const Value.absent(),
+    Value<int?> syncErrorRevision = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     int? participantId,
@@ -4650,6 +5539,11 @@ class QurbanPaymentEntity extends DataClass
     DateTime? createdAt,
     Value<DateTime?> updatedAt = const Value.absent(),
   }) => QurbanPaymentEntity(
+    localRevision: localRevision ?? this.localRevision,
+    syncError: syncError.present ? syncError.value : this.syncError,
+    syncErrorRevision: syncErrorRevision.present
+        ? syncErrorRevision.value
+        : this.syncErrorRevision,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     participantId: participantId ?? this.participantId,
@@ -4665,6 +5559,13 @@ class QurbanPaymentEntity extends DataClass
   );
   QurbanPaymentEntity copyWithCompanion(QurbanPaymentsCompanion data) {
     return QurbanPaymentEntity(
+      localRevision: data.localRevision.present
+          ? data.localRevision.value
+          : this.localRevision,
+      syncError: data.syncError.present ? data.syncError.value : this.syncError,
+      syncErrorRevision: data.syncErrorRevision.present
+          ? data.syncErrorRevision.value
+          : this.syncErrorRevision,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       participantId: data.participantId.present
@@ -4689,6 +5590,9 @@ class QurbanPaymentEntity extends DataClass
   @override
   String toString() {
     return (StringBuffer('QurbanPaymentEntity(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('participantId: $participantId, ')
@@ -4705,6 +5609,9 @@ class QurbanPaymentEntity extends DataClass
 
   @override
   int get hashCode => Object.hash(
+    localRevision,
+    syncError,
+    syncErrorRevision,
     id,
     remoteId,
     participantId,
@@ -4720,6 +5627,9 @@ class QurbanPaymentEntity extends DataClass
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is QurbanPaymentEntity &&
+          other.localRevision == this.localRevision &&
+          other.syncError == this.syncError &&
+          other.syncErrorRevision == this.syncErrorRevision &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.participantId == this.participantId &&
@@ -4733,6 +5643,9 @@ class QurbanPaymentEntity extends DataClass
 }
 
 class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
+  final Value<int> localRevision;
+  final Value<String?> syncError;
+  final Value<int?> syncErrorRevision;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<int> participantId;
@@ -4744,6 +5657,9 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
   final Value<DateTime> createdAt;
   final Value<DateTime?> updatedAt;
   const QurbanPaymentsCompanion({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.participantId = const Value.absent(),
@@ -4756,6 +5672,9 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
     this.updatedAt = const Value.absent(),
   });
   QurbanPaymentsCompanion.insert({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required int participantId,
@@ -4770,6 +5689,9 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
        amount = Value(amount),
        paymentDate = Value(paymentDate);
   static Insertable<QurbanPaymentEntity> custom({
+    Expression<int>? localRevision,
+    Expression<String>? syncError,
+    Expression<int>? syncErrorRevision,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<int>? participantId,
@@ -4782,6 +5704,9 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
     Expression<DateTime>? updatedAt,
   }) {
     return RawValuesInsertable({
+      if (localRevision != null) 'local_revision': localRevision,
+      if (syncError != null) 'sync_error': syncError,
+      if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (participantId != null) 'participant_id': participantId,
@@ -4796,6 +5721,9 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
   }
 
   QurbanPaymentsCompanion copyWith({
+    Value<int>? localRevision,
+    Value<String?>? syncError,
+    Value<int?>? syncErrorRevision,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<int>? participantId,
@@ -4808,6 +5736,9 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
     Value<DateTime?>? updatedAt,
   }) {
     return QurbanPaymentsCompanion(
+      localRevision: localRevision ?? this.localRevision,
+      syncError: syncError ?? this.syncError,
+      syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       participantId: participantId ?? this.participantId,
@@ -4824,6 +5755,15 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (localRevision.present) {
+      map['local_revision'] = Variable<int>(localRevision.value);
+    }
+    if (syncError.present) {
+      map['sync_error'] = Variable<String>(syncError.value);
+    }
+    if (syncErrorRevision.present) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
@@ -4862,6 +5802,9 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
   @override
   String toString() {
     return (StringBuffer('QurbanPaymentsCompanion(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('participantId: $participantId, ')
@@ -4907,6 +5850,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
 
 typedef $$TransactionsTableCreateCompanionBuilder =
     TransactionsCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       required domain_status.TransactionType type,
@@ -4924,6 +5870,9 @@ typedef $$TransactionsTableCreateCompanionBuilder =
     });
 typedef $$TransactionsTableUpdateCompanionBuilder =
     TransactionsCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       Value<domain_status.TransactionType> type,
@@ -4949,6 +5898,21 @@ class $$TransactionsTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -5041,6 +6005,21 @@ class $$TransactionsTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -5121,6 +6100,19 @@ class $$TransactionsTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncError =>
+      $composableBuilder(column: $table.syncError, builder: (column) => column);
+
+  GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -5208,6 +6200,9 @@ class $$TransactionsTableTableManager
               $$TransactionsTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<domain_status.TransactionType> type =
@@ -5225,6 +6220,9 @@ class $$TransactionsTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => TransactionsCompanion(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 type: type,
@@ -5242,6 +6240,9 @@ class $$TransactionsTableTableManager
               ),
           createCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required domain_status.TransactionType type,
@@ -5258,6 +6259,9 @@ class $$TransactionsTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => TransactionsCompanion.insert(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 type: type,
@@ -5300,6 +6304,9 @@ typedef $$TransactionsTableProcessedTableManager =
     >;
 typedef $$ActivitiesTableCreateCompanionBuilder =
     ActivitiesCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       required String title,
@@ -5313,6 +6320,9 @@ typedef $$ActivitiesTableCreateCompanionBuilder =
     });
 typedef $$ActivitiesTableUpdateCompanionBuilder =
     ActivitiesCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       Value<String> title,
@@ -5334,6 +6344,21 @@ class $$ActivitiesTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -5399,6 +6424,21 @@ class $$ActivitiesTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -5459,6 +6499,19 @@ class $$ActivitiesTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncError =>
+      $composableBuilder(column: $table.syncError, builder: (column) => column);
+
+  GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -5526,6 +6579,9 @@ class $$ActivitiesTableTableManager
               $$ActivitiesTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<String> title = const Value.absent(),
@@ -5538,6 +6594,9 @@ class $$ActivitiesTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => ActivitiesCompanion(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 title: title,
@@ -5551,6 +6610,9 @@ class $$ActivitiesTableTableManager
               ),
           createCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required String title,
@@ -5563,6 +6625,9 @@ class $$ActivitiesTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => ActivitiesCompanion.insert(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 title: title,
@@ -5601,6 +6666,9 @@ typedef $$ActivitiesTableProcessedTableManager =
     >;
 typedef $$MosqueProfilesTableCreateCompanionBuilder =
     MosqueProfilesCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       required String name,
       Value<String?> address,
@@ -5611,6 +6679,9 @@ typedef $$MosqueProfilesTableCreateCompanionBuilder =
     });
 typedef $$MosqueProfilesTableUpdateCompanionBuilder =
     MosqueProfilesCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String> name,
       Value<String?> address,
@@ -5629,6 +6700,21 @@ class $$MosqueProfilesTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -5679,6 +6765,21 @@ class $$MosqueProfilesTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -5724,6 +6825,19 @@ class $$MosqueProfilesTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncError =>
+      $composableBuilder(column: $table.syncError, builder: (column) => column);
+
+  GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -5786,6 +6900,9 @@ class $$MosqueProfilesTableTableManager
               $$MosqueProfilesTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String> name = const Value.absent(),
                 Value<String?> address = const Value.absent(),
@@ -5795,6 +6912,9 @@ class $$MosqueProfilesTableTableManager
                     const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => MosqueProfilesCompanion(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 name: name,
                 address: address,
@@ -5805,6 +6925,9 @@ class $$MosqueProfilesTableTableManager
               ),
           createCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 required String name,
                 Value<String?> address = const Value.absent(),
@@ -5814,6 +6937,9 @@ class $$MosqueProfilesTableTableManager
                     const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => MosqueProfilesCompanion.insert(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 name: name,
                 address: address,
@@ -6410,6 +7536,9 @@ typedef $$AuditLogsTableProcessedTableManager =
     >;
 typedef $$QurbanPackagesTableCreateCompanionBuilder =
     QurbanPackagesCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       required String name,
@@ -6421,6 +7550,9 @@ typedef $$QurbanPackagesTableCreateCompanionBuilder =
     });
 typedef $$QurbanPackagesTableUpdateCompanionBuilder =
     QurbanPackagesCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       Value<String> name,
@@ -6440,6 +7572,21 @@ class $$QurbanPackagesTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -6495,6 +7642,21 @@ class $$QurbanPackagesTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -6545,6 +7707,19 @@ class $$QurbanPackagesTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncError =>
+      $composableBuilder(column: $table.syncError, builder: (column) => column);
+
+  GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -6612,6 +7787,9 @@ class $$QurbanPackagesTableTableManager
               $$QurbanPackagesTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<String> name = const Value.absent(),
@@ -6622,6 +7800,9 @@ class $$QurbanPackagesTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => QurbanPackagesCompanion(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 name: name,
@@ -6633,6 +7814,9 @@ class $$QurbanPackagesTableTableManager
               ),
           createCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required String name,
@@ -6643,6 +7827,9 @@ class $$QurbanPackagesTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => QurbanPackagesCompanion.insert(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 name: name,
@@ -6683,6 +7870,9 @@ typedef $$QurbanPackagesTableProcessedTableManager =
     >;
 typedef $$QurbanParticipantsTableCreateCompanionBuilder =
     QurbanParticipantsCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       required String name,
@@ -6698,6 +7888,9 @@ typedef $$QurbanParticipantsTableCreateCompanionBuilder =
     });
 typedef $$QurbanParticipantsTableUpdateCompanionBuilder =
     QurbanParticipantsCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       Value<String> name,
@@ -6721,6 +7914,21 @@ class $$QurbanParticipantsTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -6796,6 +8004,21 @@ class $$QurbanParticipantsTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -6866,6 +8089,19 @@ class $$QurbanParticipantsTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncError =>
+      $composableBuilder(column: $table.syncError, builder: (column) => column);
+
+  GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -6952,6 +8188,9 @@ class $$QurbanParticipantsTableTableManager
               ),
           updateCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<String> name = const Value.absent(),
@@ -6966,6 +8205,9 @@ class $$QurbanParticipantsTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => QurbanParticipantsCompanion(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 name: name,
@@ -6981,6 +8223,9 @@ class $$QurbanParticipantsTableTableManager
               ),
           createCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required String name,
@@ -6995,6 +8240,9 @@ class $$QurbanParticipantsTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => QurbanParticipantsCompanion.insert(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 name: name,
@@ -7039,6 +8287,9 @@ typedef $$QurbanParticipantsTableProcessedTableManager =
     >;
 typedef $$QurbanPaymentsTableCreateCompanionBuilder =
     QurbanPaymentsCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       required int participantId,
@@ -7052,6 +8303,9 @@ typedef $$QurbanPaymentsTableCreateCompanionBuilder =
     });
 typedef $$QurbanPaymentsTableUpdateCompanionBuilder =
     QurbanPaymentsCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
       Value<int> id,
       Value<String?> remoteId,
       Value<int> participantId,
@@ -7073,6 +8327,21 @@ class $$QurbanPaymentsTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -7138,6 +8407,21 @@ class $$QurbanPaymentsTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -7198,6 +8482,19 @@ class $$QurbanPaymentsTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncError =>
+      $composableBuilder(column: $table.syncError, builder: (column) => column);
+
+  GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -7275,6 +8572,9 @@ class $$QurbanPaymentsTableTableManager
               $$QurbanPaymentsTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<int> participantId = const Value.absent(),
@@ -7287,6 +8587,9 @@ class $$QurbanPaymentsTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => QurbanPaymentsCompanion(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 participantId: participantId,
@@ -7300,6 +8603,9 @@ class $$QurbanPaymentsTableTableManager
               ),
           createCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required int participantId,
@@ -7312,6 +8618,9 @@ class $$QurbanPaymentsTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => QurbanPaymentsCompanion.insert(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
                 id: id,
                 remoteId: remoteId,
                 participantId: participantId,

@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show TableInfo, Variable;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
@@ -57,7 +58,67 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       db.qurbanPayments,
     )..where((t) => t.syncStatus.isIn(pendingStatuses))).get()).length;
 
+    // Rows the server permanently rejected (RLS / constraint). They are not
+    // retried automatically until edited, so they must be visible here.
+    final rejected = <_RejectedItem>[
+      for (final r in await (db.select(
+        db.transactions,
+      )..where((t) => t.syncError.isNotNull())).get())
+        _RejectedItem(
+          table: db.transactions,
+          id: r.id,
+          label: 'Transaksi: ${r.category}',
+          message: r.syncError!,
+        ),
+      for (final r in await (db.select(
+        db.activities,
+      )..where((t) => t.syncError.isNotNull())).get())
+        _RejectedItem(
+          table: db.activities,
+          id: r.id,
+          label: 'Kegiatan: ${r.title}',
+          message: r.syncError!,
+        ),
+      for (final r in await (db.select(
+        db.qurbanPackages,
+      )..where((t) => t.syncError.isNotNull())).get())
+        _RejectedItem(
+          table: db.qurbanPackages,
+          id: r.id,
+          label: 'Paket qurban: ${r.name}',
+          message: r.syncError!,
+        ),
+      for (final r in await (db.select(
+        db.qurbanParticipants,
+      )..where((t) => t.syncError.isNotNull())).get())
+        _RejectedItem(
+          table: db.qurbanParticipants,
+          id: r.id,
+          label: 'Peserta qurban: ${r.name}',
+          message: r.syncError!,
+        ),
+      for (final r in await (db.select(
+        db.qurbanPayments,
+      )..where((t) => t.syncError.isNotNull())).get())
+        _RejectedItem(
+          table: db.qurbanPayments,
+          id: r.id,
+          label: 'Pembayaran qurban #${r.id}',
+          message: r.syncError!,
+        ),
+      for (final r in await (db.select(
+        db.mosqueProfiles,
+      )..where((t) => t.syncError.isNotNull())).get())
+        _RejectedItem(
+          table: db.mosqueProfiles,
+          id: r.id,
+          label: 'Profil masjid',
+          message: r.syncError!,
+        ),
+    ];
+
     return _SyncSnapshot(
+      rejected: rejected,
       transactionCount: transactionCount,
       activityCount: activityCount,
       profileCount: profileCount,
@@ -73,6 +134,21 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
     setState(() {
       _snapshotFuture = _loadSnapshot();
     });
+  }
+
+  /// Clears the rejection so the next sync pushes the row again (e.g. after
+  /// an admin fixed the user's role or the conflicting data on the server).
+  Future<void> _retryRejected(_RejectedItem item) async {
+    final db = GetIt.I<AppDatabase>();
+    await db.customUpdate(
+      'UPDATE ${item.table.actualTableName} '
+      'SET sync_error = NULL, sync_error_revision = NULL WHERE id = ?',
+      variables: [Variable.withInt(item.id)],
+      updates: {item.table},
+    );
+    if (!mounted) return;
+    _refresh();
+    await context.read<SyncCubit>().forceSync();
   }
 
   @override
@@ -137,6 +213,36 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
                       return _SyncStatusCard(state: state, snapshot: data);
                     },
                   ),
+                  if (data.rejected.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    AppSectionTitle(
+                      title: 'Ditolak Server (${data.rejected.length})',
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Perubahan ini tidak dikirim ulang otomatis. Ubah '
+                      'datanya, atau minta admin memperbaiki hak akses, lalu '
+                      'tekan "Coba lagi".',
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
+                    ),
+                    const SizedBox(height: 10),
+                    for (final item in data.rejected)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: AppActionTile(
+                          icon: Icons.block_rounded,
+                          title: item.label,
+                          subtitle: item.message,
+                          accentColor: AppColors.danger,
+                          trailing: TextButton(
+                            onPressed: () => _retryRejected(item),
+                            child: const Text('Coba lagi'),
+                          ),
+                        ),
+                      ),
+                  ],
                   const SizedBox(height: 18),
                   const AppSectionTitle(title: 'Antrean Lokal'),
                   const SizedBox(height: 10),
@@ -374,7 +480,22 @@ class _PendingTile extends StatelessWidget {
   }
 }
 
+class _RejectedItem {
+  final TableInfo table;
+  final int id;
+  final String label;
+  final String message;
+
+  const _RejectedItem({
+    required this.table,
+    required this.id,
+    required this.label,
+    required this.message,
+  });
+}
+
 class _SyncSnapshot {
+  final List<_RejectedItem> rejected;
   final int transactionCount;
   final int activityCount;
   final int profileCount;
@@ -385,6 +506,7 @@ class _SyncSnapshot {
   final int qurbanPaymentCount;
 
   const _SyncSnapshot({
+    this.rejected = const [],
     required this.transactionCount,
     required this.activityCount,
     required this.profileCount,

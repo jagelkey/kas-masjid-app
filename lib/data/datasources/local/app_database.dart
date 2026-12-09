@@ -39,8 +39,25 @@ class StringListConverter extends TypeConverter<List<String>, String> {
   }
 }
 
+/// Bookkeeping for the push side of sync (schema v8).
+///
+/// * [localRevision] is bumped by a SQLite trigger (see [AppDatabase]) every
+///   time a row's CONTENT or sync status changes. A push snapshots it and only
+///   marks the row synced if it is unchanged afterwards, so an edit made while
+///   the upload was in flight is pushed on the next sync instead of being
+///   silently marked as already synced.
+/// * [syncError] / [syncErrorRevision] record a permanent server rejection
+///   (RLS, constraint, ...). Such a row is not retried until it changes again
+///   (or the user taps "Coba lagi" in Sync Center), instead of failing every
+///   sync forever.
+mixin SyncTracking on Table {
+  IntColumn get localRevision => integer().withDefault(const Constant(0))();
+  TextColumn get syncError => text().nullable()();
+  IntColumn get syncErrorRevision => integer().nullable()();
+}
+
 @DataClassName('TransactionEntity')
-class Transactions extends Table {
+class Transactions extends Table with SyncTracking {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get remoteId => text().nullable()();
   IntColumn get type => intEnum<domain_status.TransactionType>()();
@@ -64,7 +81,7 @@ class Transactions extends Table {
 }
 
 @DataClassName('QurbanPackageEntity')
-class QurbanPackages extends Table {
+class QurbanPackages extends Table with SyncTracking {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get remoteId => text().nullable()();
   TextColumn get name => text()();
@@ -77,7 +94,7 @@ class QurbanPackages extends Table {
 }
 
 @DataClassName('QurbanParticipantEntity')
-class QurbanParticipants extends Table {
+class QurbanParticipants extends Table with SyncTracking {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get remoteId => text().nullable()();
   TextColumn get name => text()();
@@ -94,7 +111,7 @@ class QurbanParticipants extends Table {
 }
 
 @DataClassName('QurbanPaymentEntity')
-class QurbanPayments extends Table {
+class QurbanPayments extends Table with SyncTracking {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get remoteId => text().nullable()();
   IntColumn get participantId => integer()();
@@ -109,7 +126,7 @@ class QurbanPayments extends Table {
 }
 
 @DataClassName('ActivityEntity')
-class Activities extends Table {
+class Activities extends Table with SyncTracking {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get remoteId => text().nullable()();
   TextColumn get title => text()();
@@ -124,7 +141,7 @@ class Activities extends Table {
 }
 
 @DataClassName('MosqueProfileEntity')
-class MosqueProfiles extends Table {
+class MosqueProfiles extends Table with SyncTracking {
   IntColumn get id => integer().autoIncrement()(); // Should be only 1 row
   TextColumn get name => text()();
   TextColumn get address => text().nullable()();
@@ -195,7 +212,69 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
+
+  /// Content (+ sync_status) columns per table whose change bumps
+  /// local_revision. Deliberately excludes remote_id, updated_at and the
+  /// sync_error columns, which only the sync engine writes.
+  static const _revisionTrackedColumns = <String, List<String>>{
+    'transactions': [
+      'type',
+      'amount',
+      'category',
+      'description',
+      'date',
+      'proof_paths',
+      'proof_urls',
+      'source',
+      'source_ref',
+      'sync_status',
+    ],
+    'qurban_packages': ['name', 'monthly_amount', 'is_active', 'sync_status'],
+    'qurban_participants': [
+      'name',
+      'phone',
+      'address',
+      'notes',
+      'start_month',
+      'monthly_amount',
+      'total_months',
+      'sync_status',
+    ],
+    'qurban_payments': [
+      'participant_id',
+      'transaction_id',
+      'amount',
+      'payment_date',
+      'note',
+      'sync_status',
+    ],
+    'activities': [
+      'title',
+      'description',
+      'type',
+      'date',
+      'pic_name',
+      'sync_status',
+    ],
+    'mosque_profiles': ['name', 'address', 'logo_path', 'sync_status'],
+  };
+
+  Future<void> _createRevisionTriggers() async {
+    for (final entry in _revisionTrackedColumns.entries) {
+      final table = entry.key;
+      // The inner UPDATE only touches local_revision, which is not in the
+      // OF-list, so the trigger cannot recurse.
+      await customStatement(
+        'CREATE TRIGGER IF NOT EXISTS trg_${table}_local_revision '
+        'AFTER UPDATE OF ${entry.value.join(', ')} ON $table '
+        'BEGIN '
+        'UPDATE $table SET local_revision = local_revision + 1 '
+        'WHERE id = NEW.id; '
+        'END',
+      );
+    }
+  }
 
   @override
   MigrationStrategy get migration {
@@ -229,6 +308,7 @@ class AppDatabase extends _$AppDatabase {
           'CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_logs_remote_id_unique '
           'ON audit_logs(remote_id) WHERE remote_id IS NOT NULL',
         );
+        await _createRevisionTriggers();
       },
       onUpgrade: (Migrator m, int from, int to) async {
         // Migration steps...
@@ -291,9 +371,7 @@ class AppDatabase extends _$AppDatabase {
           try {
             await m.createTable(qurbanParticipants);
           } catch (e) {
-            debugPrint(
-              'Migration step (from<6, qurbanParticipants table): $e',
-            );
+            debugPrint('Migration step (from<6, qurbanParticipants table): $e');
           }
           try {
             await m.createTable(qurbanPayments);
@@ -333,9 +411,7 @@ class AppDatabase extends _$AppDatabase {
               'ON qurban_payments(remote_id) WHERE remote_id IS NOT NULL',
             );
           } catch (e) {
-            debugPrint(
-              'Skipping qurban_payments.remote_id unique index: $e',
-            );
+            debugPrint('Skipping qurban_payments.remote_id unique index: $e');
           }
           try {
             await customStatement(
@@ -343,9 +419,7 @@ class AppDatabase extends _$AppDatabase {
               'ON qurban_packages(remote_id) WHERE remote_id IS NOT NULL',
             );
           } catch (e) {
-            debugPrint(
-              'Skipping qurban_packages.remote_id unique index: $e',
-            );
+            debugPrint('Skipping qurban_packages.remote_id unique index: $e');
           }
           try {
             await customStatement(
@@ -373,6 +447,54 @@ class AppDatabase extends _$AppDatabase {
           } catch (e) {
             debugPrint('Skipping audit_logs.remote_id unique index: $e');
           }
+        }
+
+        if (from < 8) {
+          final tracked = <TableInfo, List<GeneratedColumn>>{
+            transactions: [
+              transactions.localRevision,
+              transactions.syncError,
+              transactions.syncErrorRevision,
+            ],
+            qurbanPackages: [
+              qurbanPackages.localRevision,
+              qurbanPackages.syncError,
+              qurbanPackages.syncErrorRevision,
+            ],
+            qurbanParticipants: [
+              qurbanParticipants.localRevision,
+              qurbanParticipants.syncError,
+              qurbanParticipants.syncErrorRevision,
+            ],
+            qurbanPayments: [
+              qurbanPayments.localRevision,
+              qurbanPayments.syncError,
+              qurbanPayments.syncErrorRevision,
+            ],
+            activities: [
+              activities.localRevision,
+              activities.syncError,
+              activities.syncErrorRevision,
+            ],
+            mosqueProfiles: [
+              mosqueProfiles.localRevision,
+              mosqueProfiles.syncError,
+              mosqueProfiles.syncErrorRevision,
+            ],
+          };
+          for (final entry in tracked.entries) {
+            for (final column in entry.value) {
+              try {
+                await m.addColumn(entry.key, column);
+              } catch (e) {
+                debugPrint(
+                  'Migration step (from<8, ${entry.key.actualTableName}.'
+                  '${column.name}): $e',
+                );
+              }
+            }
+          }
+          await _createRevisionTriggers();
         }
       },
       beforeOpen: (details) async {
