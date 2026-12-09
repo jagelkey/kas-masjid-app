@@ -16,60 +16,45 @@ Aplikasi Flutter offline-first untuk manajemen kas dan operasional masjid.
 
 ## Menjalankan App
 
-Konfigurasi Supabase **wajib diberikan lewat `--dart-define` saat build/run**.
-`Env` membacanya dengan `String.fromEnvironment`, jadi file `.env` **tidak**
-dibaca otomatis oleh aplikasi Flutter — `.env` hanya sumber nilai untuk skrip
-build di bawah.
+Konfigurasi Supabase **wajib lewat `--dart-define`** (`Env` memakai
+`String.fromEnvironment`; `.env` tidak dibaca app). Cara termudah: pakai
+`scripts/client.mjs`, yang mengisi nilai itu dari `clients/<slug>/client.env`.
 
 ```bash
 flutter pub get
-flutter run \
-  --dart-define=SUPABASE_URL=https://your-project-url.supabase.co \
-  --dart-define=SUPABASE_ANON_KEY=your-anon-key
+flutter run --dart-define=SUPABASE_URL=https://xxx.supabase.co --dart-define=SUPABASE_ANON_KEY=...
+
+node scripts/client.mjs build <slug>     # APK rilis -> dist/<slug>/
 ```
 
-Untuk APK rilis, pakai skrip yang sudah membaca `.env` untuk Anda:
+Build tanpa kedua nilai itu menghasilkan app offline-penuh tanpa backend;
+`client.mjs` menolak build bila salah satunya kosong. Hanya `SUPABASE_URL` dan
+`SUPABASE_ANON_KEY` yang boleh masuk APK — operasi admin user berjalan lewat
+Edge Function `admin-users`.
+
+## Klien & Backend Supabase
+
+Satu masjid = satu project Supabase. Panduan lengkap (buat project, migrasi,
+deploy function, build, rilis): **[docs/ONBOARDING.md](docs/ONBOARDING.md)**.
 
 ```bash
-./build_and_install.sh      # Linux/macOS
-build_and_install.bat       # Windows
+node scripts/client.mjs new <slug>            # masjid baru, otomatis penuh
+node scripts/client.mjs migrate --all         # dorong migrasi ke semua klien
 ```
 
-Skrip itu **berhenti dengan pesan jelas** kalau `SUPABASE_URL` /
-`SUPABASE_ANON_KEY` tidak ditemukan. Ini disengaja: build tanpa keduanya
-menghasilkan APK dengan `Env.hasValidConfig == false`, sehingga Supabase tidak
-pernah diinisialisasi dan aplikasi berjalan 100% offline tanpa backend sama
-sekali — sebelumnya ini terjadi diam-diam, tanpa peringatan apa pun.
+Skema ada di `supabase/migrations/` (sumber kebenaran);
+`supabase_full_setup.sql` dibangkitkan darinya (`node scripts/build_full_setup.mjs`)
+untuk instalasi manual lewat SQL Editor.
 
-Tanpa konfigurasi Supabase app memang tetap jalan (mode lokal/offline penuh),
-tapi itu mode terpisah, bukan mode rilis.
+## Struktur
 
-Hanya `SUPABASE_URL` dan `SUPABASE_ANON_KEY` yang boleh masuk ke build. Jangan
-pernah mengompilasi `SUPABASE_SERVICE_ROLE_KEY` atau `SUPABASE_DB_PASSWORD` ke
-Flutter client (keduanya ada di `.env` untuk keperluan skrip/CLI saja) — apa pun
-yang masuk APK bisa diekstrak kembali. Operasi admin user berjalan lewat Edge
-Function `admin-users`, yang memegang service role key di sisi server.
-
-## Backend Supabase
-
-1. Terapkan semua migrasi di `supabase/migrations/` sesuai urutan nama berkas
-   (`supabase db push`), **atau** jalankan `supabase_full_setup.sql` di SQL
-   Editor. Berkas itu dibangkitkan dari seluruh migrasi
-   (`node scripts/build_full_setup.mjs`) dan idempoten, sehingga aman juga
-   dijalankan ulang di backend yang sudah ada.
-2. Deploy Edge Function:
-
-```bash
-supabase secrets set SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-supabase functions deploy admin-users
 ```
-
-3. Pastikan caller yang mengelola user memiliki role `admin` atau `ketua` di tabel `profiles`.
-
-Jika sync menampilkan pesan function `admin-users` tidak ditemukan (`404 NOT_FOUND`),
-artinya Edge Function belum ter-deploy ke project Supabase yang dipakai APK.
-Data kas, kegiatan, Qurban, profil, dan audit log tetap bisa sync; perubahan
-pengguna akan tetap antre di Sync Center sampai function tersebut tersedia.
+lib/            kode Flutter (data / domain / presentation)
+supabase/       migrations, edge function, skrip SQL perawatan
+scripts/        client.mjs (onboarding/build), terbit_update.mjs, build_full_setup.mjs
+docs/           panduan; docs/archive = laporan audit lama
+clients/ dist/  lokal saja, di-ignore git (kredensial & APK)
+```
 
 ## Validasi
 

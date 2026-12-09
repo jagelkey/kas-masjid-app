@@ -48,7 +48,7 @@ jobs:
         run: flutter test
 
       - name: Test release script
-        run: node --test scripts/test/terbit_update.test.mjs
+        run: node --test scripts/test/terbit_update.test.mjs scripts/test/client.test.mjs
 
       # supabase_full_setup.sql is what new client projects run; it must
       # contain every migration (it once lagged behind and silently dropped
