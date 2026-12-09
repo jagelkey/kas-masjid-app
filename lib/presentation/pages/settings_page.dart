@@ -9,6 +9,7 @@ import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:masjid_app/presentation/blocs/profile/profile_bloc.dart';
 import 'package:masjid_app/presentation/blocs/sync/sync_cubit.dart';
 import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/update_widgets.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -113,6 +114,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 );
               },
             ),
+            const AppSectionTitle(title: 'Aplikasi'),
+            const SizedBox(height: 10),
+            const UpdateCard(),
+            const SizedBox(height: 24),
             AppActionTile(
               icon: Icons.logout_rounded,
               title: 'Logout',

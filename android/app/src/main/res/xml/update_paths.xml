@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- APK pembaruan diunduh DownloadManager ke getExternalFilesDir(null)/updates
+     (MainActivity, kanal updater) dan dibagikan ke penginstal Android dari sini. -->
+<paths>
+    <external-files-path name="updates" path="updates/" />
+</paths>

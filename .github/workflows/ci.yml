@@ -46,3 +46,6 @@ jobs:
       # secrets to this workflow.
       - name: Test
         run: flutter test
+
+      - name: Test release script
+        run: node --test scripts/test/terbit_update.test.mjs
