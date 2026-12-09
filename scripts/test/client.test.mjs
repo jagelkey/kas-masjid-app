@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  anonKeyDari, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug,
+  anonKeyDari, argsAman, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug,
 } from "../client.mjs";
 
 test("parseEnv/formatEnv round-trip, abaikan komentar", () => {
@@ -45,4 +45,9 @@ test("parseArgs", () => {
   const { pos, opt } = parseArgs(["x", "--region", "eu-west-1", "--dry-run"]);
   assert.deepEqual(pos, ["x"]);
   assert.deepEqual(opt, { region: "eu-west-1", "dry-run": true });
+});
+
+test("argsAman: password DB dan dart-define tidak pernah tercetak", () => {
+  const a = argsAman(["projects", "create", "x", "--db-password", "RAHASIA", "--dart-define=K=v", "--region", "r"]);
+  assert.deepEqual(a, ["projects", "create", "x", "--db-password", "***", "--region", "r"]);
 });

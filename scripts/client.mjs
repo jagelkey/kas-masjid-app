@@ -87,6 +87,13 @@ export function dartDefines(env) {
   return d;
 }
 
+/** Argumen yang aman dicetak: tanpa nilai --db-password dan tanpa dart-define. */
+export function argsAman(args) {
+  return args
+    .map((a, i) => (args[i - 1] === "--db-password" ? "***" : a))
+    .filter((a) => !a.startsWith("--dart-define"));
+}
+
 export function parseArgs(argv) {
   const pos = [], opt = {};
   const nilai = new Set(["region", "org", "nama"]);
@@ -140,7 +147,7 @@ function jalankan(cmd, args, { env = {}, tangkap = false, boleh_gagal = false } 
     stdio: tangkap ? ["ignore", "pipe", "pipe"] : "inherit",
   });
   if (r.status !== 0 && !boleh_gagal) {
-    gagal(`Perintah gagal (${r.status}): ${cmd} ${args.filter((a) => !/dart-define|password/i.test(a)).join(" ")}\n${tangkap ? r.stderr : ""}`);
+    gagal(`Perintah gagal (${r.status}): ${cmd} ${argsAman(args).join(" ")}\n${tangkap ? r.stderr : ""}`);
   }
   return r;
 }
