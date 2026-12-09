@@ -1,92 +1,55 @@
-# Miscellaneous
-*.class
-*.log
-*.pyc
-*.swp
-.DS_Store
-.atom/
-.build/
-.buildlog/
-.history
-.svn/
-.swiftpm/
-migrate_working_dir/
-
-# IntelliJ related
-*.iml
-*.ipr
-*.iws
-.idea/
-
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
+# --- Flutter / Dart ---
 .dart_tool/
 .flutter-plugins-dependencies
 .pub-cache/
 .pub/
 /build/
 /coverage/
-
-# Symbolication related
+**/doc/api/
 app.*.symbols
-
-# Obfuscation related
 app.*.map.json
+**/ios/Flutter/.last_build_id
+**/ephemeral/
 
-# Android Studio will place build artifacts here
+# --- Android ---
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/key.properties
 /android/app/debug
 /android/app/profile
 /android/app/release
+*.jks
+*.keystore
 
-# Auto-generated entries
-# Dependencies
-node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# Build outputs
-dist/
-build/
-release/
-*.log
-
-# Environment files
+# --- Rahasia & data per-klien (JANGAN di-commit) ---
 .env
 .env.*
 !.env.example
+/clients/
+/dist/
 
-# IDE files
-.vscode/
+# --- Supabase CLI ---
+supabase/.temp/
+supabase/.branches/
+
+# --- Node ---
+node_modules/
+
+# --- IDE / OS / sampah ---
 .idea/
+*.iml
+.vscode/
+.trae/
+.claude/
+.history
+.swiftpm/
+migrate_working_dir/
+*.log
+*.tmp
 *.swp
-*.swo
-
-# OS files
 .DS_Store
 Thumbs.db
-
-# Temporary files
-*.tmp
-*.temp
-.cache/
-
-# Sensitive files (auto-detected)
-.env
-build
-# build_and_install.bat / build_and_install.sh were listed here by the
-# auto-detector, but they hold no secrets: they READ .env and pass only
-# SUPABASE_URL + SUPABASE_ANON_KEY to --dart-define. Ignoring them meant the
-# only script that knows how to build a release APK which actually reaches the
-# backend lived on a single laptop -- a fresh clone had no script, ran a bare
-# `flutter build apk`, and silently shipped an offline-only app.
-flutter_01.log
-# "Masjid-app.apk (large file: 65MB)" was here, which is not a valid pattern --
-# the parenthetical made it match nothing. Ignore the real filename instead.
-Masjid-app.apk
+*.apk
+*.aab
+*.exe

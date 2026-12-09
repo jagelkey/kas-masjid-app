@@ -43,7 +43,7 @@ pengguna mengetuk **Unduh & pasang**.
    Read and write**). Token tidak disimpan di berkas/git — hanya diset di sesi
    terminal saat menerbitkan.
 3. Isi `UPDATE_REPO=pemilik/masjid-apk` di `.env` (lihat `.env.example`);
-   `build_and_install.*` meneruskannya sebagai `--dart-define=UPDATE_REPO`.
+   `client.mjs build` meneruskannya sebagai `--dart-define=UPDATE_REPO`.
    Kosong = fitur nonaktif (baris "Versi aplikasi" tetap tampil).
 4. **Pasang manual sekali** APK pertama yang punya fitur ini di tiap HP. Setelah
    itu pembaruan otomatis. Keystore rilis dan `applicationId` harus tetap sama
@@ -53,16 +53,16 @@ pengguna mengetuk **Unduh & pasang**.
 
 ```powershell
 # 1. Naikkan angka build di pubspec.yaml (mis. 1.0.5+2010) — versionCode HARUS naik.
-# 2. Bangun APK untuk masjid itu (membaca .env: SUPABASE_URL, SUPABASE_ANON_KEY, UPDATE_REPO).
-#    WAJIB --split-per-abi, sama dengan build_and_install: APK arm64 punya
-#    versionCode 2000+build, universal hanya build. HP yang terpasang arm64
-#    tidak akan pernah ditawari (dan Android menolak) APK universal.
-flutter build apk --split-per-abi --release --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=... --dart-define=UPDATE_REPO=pemilik/masjid-apk
+# 2. Bangun APK untuk masjid itu (client.mjs otomatis memakai --split-per-abi
+#    + arm64 dan men-bake SUPABASE_URL, SUPABASE_ANON_KEY, UPDATE_REPO).
+#    Split-per-abi WAJIB: APK arm64 punya versionCode 2000+build, universal
+#    hanya build; HP arm64 tidak akan ditawari (dan Android menolak) universal.
+node scripts/client.mjs build <slug>
 # 3. Uji coba (tidak mengunggah apa pun)
-node scripts/terbit_update.mjs --catatan "Perbaikan sinkron"
+node scripts/client.mjs release <slug> --catatan "Perbaikan sinkron"
 # 4. Terbitkan
 $env:GITHUB_TOKEN = Read-Host "Token GitHub"      # hanya di sesi ini
-node scripts/terbit_update.mjs --catatan "Perbaikan sinkron" --jalankan
+node scripts/client.mjs release <slug> --catatan "Perbaikan sinkron" --jalankan
 ```
 
 Opsi: `--klien <ref>`, `--repo <o/n>`, `--apk <berkas>`,

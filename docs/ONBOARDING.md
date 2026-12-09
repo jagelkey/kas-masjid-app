@@ -1,0 +1,54 @@
+# Onboarding Masjid Baru (±5 menit kerja, tanpa token manual)
+
+Satu masjid = satu project Supabase sendiri. Semua dikerjakan `scripts/client.mjs`
+(hanya butuh Node 18+, Flutter, dan Supabase CLI).
+
+## Setup mesin vendor (sekali saja)
+
+1. `cp .env.example .env` lalu isi `SUPABASE_ACCESS_TOKEN` (Supabase → Account → Access Tokens).
+   Berkas `.env` di-ignore git; token tidak pernah diketik lagi dan tidak pernah masuk APK.
+2. Keystore rilis ada di luar repo; arahkan `android/key.properties` ke sana.
+
+## Masjid baru
+
+```powershell
+node scripts/client.mjs new al-althaf     # buat project + migrasi + edge function + auth
+node scripts/client.mjs build al-althaf   # APK arm64 -> dist/al-althaf/
+node scripts/client.mjs install al-althaf # pasang ke HP via adb (opsional)
+```
+
+Kredensial tersimpan di `clients/<slug>/client.env` (di-ignore git — **cadangkan
+folder `clients/` di tempat aman**, password database hanya ada di situ).
+Admin pertama dibuat dari layar **Daftarkan Masjid Baru** di app.
+
+## Migrasi backend ke semua klien (setelah menambah file di `supabase/migrations/`)
+
+```powershell
+node scripts/client.mjs migrate --all --dry-run   # lihat dulu
+node scripts/client.mjs migrate --all
+node scripts/build_full_setup.mjs                  # perbarui supabase_full_setup.sql
+```
+
+## Rilis pembaruan ke HP klien
+
+```powershell
+node scripts/client.mjs build al-althaf
+node scripts/client.mjs release al-althaf --jalankan   # lihat docs/PEMBARUAN_OTOMATIS.md
+```
+
+## Aturan keamanan
+
+- Hanya `SUPABASE_URL` dan `SUPABASE_ANON_KEY` yang dikompilasi ke APK.
+- Service-role key **tidak** disimpan di mana pun: Edge Function `admin-users`
+  menerimanya otomatis dari Supabase.
+- Tanpa Supabase CLI? Alternatif manual: tempel `supabase_full_setup.sql` di SQL Editor.
+
+## Kebersihan ukuran proyek
+
+Repo ±2 MB. Yang membengkak (puluhan GB seiring waktu) hanya artefak lokal
+yang bisa dibuat ulang: `build/`, `.dart_tool/`, `*/flutter/ephemeral/`,
+`android/.gradle/`, `dist/`. Hapus kapan saja:
+
+```powershell
+flutter clean; Remove-Item -Recurse -Force dist
+```

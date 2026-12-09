@@ -86,7 +86,7 @@ export function pilihApk(dir) {
   if (universal && arm64) {
     throw new Error(
       "Ada APK universal DAN split arm64 di " + dir + ". Pilih yang jenisnya sama dengan " +
-      "yang terpasang di HP klien lewat --apk (build_and_install memasang arm64-v8a).",
+      "yang terpasang di HP klien lewat --apk (client.mjs install memasang arm64-v8a).",
     );
   }
   if (arm64) return join(dir, "app-arm64-v8a-release.apk");
