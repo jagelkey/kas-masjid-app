@@ -2442,9 +2442,19 @@ class SyncService {
                       t.remoteId.isNotNull(),
                 ))
                 .get();
+      final authLocal = GetIt.I.isRegistered<AuthLocalDatasource>()
+          ? GetIt.I<AuthLocalDatasource>()
+          : null;
       for (final u in localSynced) {
         if (!remoteIds.contains(u.remoteId)) {
           await (_db.delete(_db.users)..where((r) => r.id.equals(u.id))).go();
+          // Offline login only checks the cached hash, so a user removed by
+          // an admin could keep opening the app offline on this device.
+          try {
+            await authLocal?.removeCachedPassword(u.email);
+          } catch (e) {
+            debugPrint('Could not revoke offline login for ${u.email}: $e');
+          }
         }
       }
 

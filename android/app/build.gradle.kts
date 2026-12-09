@@ -39,18 +39,23 @@ android {
         versionName = flutter.versionName
     }
 
+    // Only defined when key.properties exists: casting the missing values
+    // broke Gradle configuration -- even for debug builds -- on a fresh
+    // checkout. Without the key a release build stays unsigned instead.
     signingConfigs {
-        create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String
-            keyPassword = keystoreProperties["keyPassword"] as String
-            storeFile = file(keystoreProperties["storeFile"] as String)
-            storePassword = keystoreProperties["storePassword"] as String
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
             // Optional: Enable minification for production
             // isMinifyEnabled = true
             // isShrinkResources = true

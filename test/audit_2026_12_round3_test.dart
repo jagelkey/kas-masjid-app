@@ -1,7 +1,9 @@
 import 'package:bloc_test/bloc_test.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:masjid_app/core/theme/app_theme.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/remote/sync_service.dart';
 import 'package:masjid_app/data/repositories/qurban_repository_impl.dart';
@@ -249,5 +251,77 @@ void main() {
         );
       },
     );
+  });
+
+  // Ported from the parallel audit (PR #3).
+  group('PR #3 ports', () {
+    testWidgets('a FilledButton inside a Row lays out under the app theme', (
+      tester,
+    ) async {
+      // The qurban "Bayar" button sits in a Row; Size.fromHeight in the theme
+      // made it throw "BoxConstraints forces an infinite width".
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Row(
+              children: [
+                const Text('Histori Pembayaran'),
+                FilledButton(onPressed: () {}, child: const Text('Bayar')),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('Bayar'), findsOneWidget);
+    });
+
+    late AppDatabase db;
+    setUp(() => db = AppDatabase(NativeDatabase.memory()));
+    tearDown(() => db.close());
+
+    test('a user with audit history can be deleted', () async {
+      final repo = UserRepositoryImpl(db, _NoopAudit());
+      await repo.addUser(
+        const domain_user.UserEntity(
+          remoteId: 'srv-9',
+          email: 'z@example.com',
+          username: 'zz',
+          syncStatus: 0,
+        ),
+      );
+      await db
+          .into(db.auditLogs)
+          .insert(AuditLogsCompanion.insert(userId: 'srv-9', action: 'CREATE'));
+      final user = await repo.getUserByRemoteId('srv-9');
+      await repo.deleteUser(user!.id!);
+      expect(
+        (await repo.getUsers()).where((u) => u.remoteId == 'srv-9'),
+        isEmpty,
+      );
+    });
+
+    test('a qurban payment cannot be dated in the future', () async {
+      final repo = QurbanRepositoryImpl(db, _NoopAudit());
+      await repo.addParticipant(
+        QurbanParticipant(
+          name: 'Ahmad',
+          startMonth: DateTime(2026, 1),
+          monthlyAmount: 250000,
+        ),
+      );
+      final participant = await db.select(db.qurbanParticipants).getSingle();
+      await expectLater(
+        repo.addPayment(
+          QurbanPayment(
+            participantId: participant.id,
+            amount: 250000,
+            paymentDate: DateTime.now().add(const Duration(days: 2)),
+          ),
+        ),
+        throwsA(isA<Exception>()),
+      );
+    });
   });
 }

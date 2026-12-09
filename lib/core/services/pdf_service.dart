@@ -29,6 +29,9 @@ class PdfService {
     doc.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
+        // The package default caps a document at 20 pages and throws
+        // TooManyPagesException beyond that: a year of cash book did.
+        maxPages: 2000,
         theme: pw.ThemeData.withFont(base: font, bold: boldFont),
         build: (pw.Context context) {
           return [
@@ -61,6 +64,9 @@ class PdfService {
     doc.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
+        // The package default caps a document at 20 pages and throws
+        // TooManyPagesException beyond that: a year of cash book did.
+        maxPages: 2000,
         theme: pw.ThemeData.withFont(base: font, bold: boldFont),
         build: (pw.Context context) {
           return [

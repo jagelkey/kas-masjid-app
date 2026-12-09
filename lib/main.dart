@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:intl/intl.dart' show Intl;
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:masjid_app/core/di/injection.dart';
 import 'package:masjid_app/core/router/app_router.dart';
@@ -90,6 +92,9 @@ Future<void> _bootstrapApp() async {
 
   try {
     await initializeDateFormatting('id_ID', null);
+    await initializeDateFormatting('id', null);
+    // Every DateFormat that doesn't name a locale formats in Indonesian.
+    Intl.defaultLocale = 'id';
   } catch (e) {
     debugPrint('Date formatting init failed: $e');
   }
@@ -146,6 +151,10 @@ class MyApp extends StatelessWidget {
         theme: AppTheme.light,
         routerConfig: appRouter,
         locale: const Locale('id'),
+        supportedLocales: const [Locale('id'), Locale('en')],
+        // Without these delegates the locale above is ignored and the date
+        // and time pickers come up in English.
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
       ),
     );
   }

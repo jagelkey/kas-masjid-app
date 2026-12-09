@@ -279,9 +279,11 @@ class _EditProfilePageState extends State<EditProfilePage> {
                   keyboardType: TextInputType.emailAddress,
                   validator: (value) {
                     if (value == null || value.isEmpty) return 'Wajib diisi';
+                    // The old pattern capped the TLD at 4 letters (rejecting
+                    // e.g. .online) and refused "+" aliases.
                     if (!RegExp(
-                      r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$',
-                    ).hasMatch(value)) {
+                      r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                    ).hasMatch(value.trim())) {
                       return 'Format email tidak valid';
                     }
                     return null;

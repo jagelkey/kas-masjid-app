@@ -242,7 +242,7 @@ class QurbanParticipantDetailPage extends StatelessWidget {
                   _ParticipantDetailCard(progress: currentProgress),
                   const SizedBox(height: 16),
                   Text(
-                    'Timeline 10 Bulan',
+                    'Timeline ${participant.totalMonths} Bulan',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 8),

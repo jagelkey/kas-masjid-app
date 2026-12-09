@@ -229,7 +229,12 @@ serve(async (req) => {
         username: body.username,
         role,
       });
-      if (upsertError) throw upsertError;
+      if (upsertError) {
+        // Don't leave a login without a profile behind: it can't be used and
+        // blocks every retry with "email already registered".
+        await admin.auth.admin.deleteUser(userId);
+        throw upsertError;
+      }
 
       return jsonResponse({ success: true, user_id: userId });
     }
@@ -305,6 +310,15 @@ serve(async (req) => {
     if (body.action === "delete") {
       if (!body.user_id) {
         return jsonResponse({ success: false, error: "user_id is required" }, 400);
+      }
+
+      // Deleting yourself ends the session mid-request and, for a sole
+      // ketua/admin, leaves nobody to manage users.
+      if (body.user_id === authData.user.id) {
+        return jsonResponse(
+          { success: false, error: "Tidak bisa menghapus akun Anda sendiri" },
+          409,
+        );
       }
 
       // A ketua may not delete an admin account.

@@ -161,7 +161,11 @@ abstract final class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size.fromHeight(48),
+          // Not Size.fromHeight: that demands an infinite minimum width, which
+          // throws "BoxConstraints forces an infinite width" inside a Row and
+          // hid the qurban "Bayar" button. Full-width buttons get their width
+          // from a SizedBox(width: double.infinity) parent instead.
+          minimumSize: const Size(64, 48),
           backgroundColor: AppColors.primary,
           foregroundColor: Colors.white,
           textStyle: textTheme.labelLarge,

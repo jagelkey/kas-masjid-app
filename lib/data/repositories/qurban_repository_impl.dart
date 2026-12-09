@@ -382,8 +382,19 @@ class QurbanRepositoryImpl implements QurbanRepository {
     });
   }
 
+  /// Payments can't be dated in the future: the kas balance ignores
+  /// future-dated income, so it would count for the participant only.
+  void _ensureNotFuture(DateTime date) {
+    final now = DateTime.now();
+    final endOfToday = DateTime(now.year, now.month, now.day + 1);
+    if (!date.isBefore(endOfToday)) {
+      throw Exception('Tanggal pembayaran tidak boleh di masa depan.');
+    }
+  }
+
   @override
   Future<void> addPayment(QurbanPayment payment) async {
+    _ensureNotFuture(payment.paymentDate);
     await _db.transaction(() async {
       final participant = await _getParticipantOrThrow(payment.participantId);
 
@@ -476,6 +487,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
   @override
   Future<void> updatePayment(QurbanPayment payment) async {
     if (payment.id == null) return;
+    _ensureNotFuture(payment.paymentDate);
 
     await _db.transaction(() async {
       final existing = await (_db.select(

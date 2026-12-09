@@ -137,11 +137,9 @@ class UserRepositoryImpl implements UserRepository {
     )..where((t) => t.id.equals(id))).getSingleOrNull();
     if (user == null) return;
 
-    // Validate relations before deleting
-    final relatedLogs = await (_db.select(
-      _db.auditLogs,
-    )..where((t) => t.userId.equals(user.remoteId ?? user.email))).get();
-
+    // Audit logs are NOT a reason to refuse: every action writes one, so the
+    // old check made any user who had ever done anything undeletable. The
+    // log keeps the user id as plain text and stays readable afterwards.
     // picName is a free-text copy of the user's name, not a real foreign
     // key, so this match is inherently best-effort. Guard against the
     // specific bug where a null fullName silently matched against an
@@ -156,9 +154,10 @@ class UserRepositoryImpl implements UserRepository {
             _db.activities,
           )..where((t) => t.picName.equals(trimmedFullName))).get();
 
-    if (relatedLogs.isNotEmpty || relatedActivities.isNotEmpty) {
+    if (relatedActivities.isNotEmpty) {
       throw Exception(
-        'Tidak dapat menghapus user karena masih memiliki riwayat aktivitas atau transaksi.',
+        'Tidak dapat menghapus user karena masih menjadi PIC kegiatan. '
+        'Ganti PIC kegiatan tersebut terlebih dahulu.',
       );
     }
 
