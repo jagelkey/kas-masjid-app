@@ -84,7 +84,8 @@ echo "This may take a few minutes..."
 echo "Building optimized APK for Infinix (arm64-v8a)..."
 flutter build apk --split-per-abi --release \
     --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-    --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \n    --dart-define=UPDATE_REPO="$UPDATE_REPO"
+    --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+    --dart-define=UPDATE_REPO="$UPDATE_REPO"
 echo ""
 
 if [ $? -ne 0 ]; then
