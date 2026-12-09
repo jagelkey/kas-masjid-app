@@ -3,12 +3,16 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
 import 'package:masjid_app/domain/entities/mosque_profile.dart';
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:masjid_app/presentation/blocs/profile/profile_bloc.dart';
 import 'package:masjid_app/presentation/blocs/sync/sync_cubit.dart';
 import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/update_widgets.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -24,7 +28,7 @@ class _SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(title: const Text('Pengaturan')),
       body: BlocListener<SyncCubit, SyncState>(
         listener: (context, state) {
-          if (state.isSuccess && !state.isSyncing) {
+          if (state.isSuccess && !state.isSyncing && state.userInitiated) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(content: Text('Sinkronisasi berhasil')),
             );
@@ -113,6 +117,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 );
               },
             ),
+            const AppSectionTitle(title: 'Aplikasi'),
+            const SizedBox(height: 10),
+            const UpdateCard(),
+            const SizedBox(height: 24),
             AppActionTile(
               icon: Icons.logout_rounded,
               title: 'Logout',
@@ -190,6 +198,26 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildProfileSection(BuildContext context) {
+    return BlocListener<ProfileBloc, ProfileState>(
+      // The edit dialog closes as soon as it dispatches; a failed save used
+      // to vanish without a word.
+      listenWhen: (_, state) => state is ProfileOperationFailure,
+      listener: (context, state) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Gagal menyimpan profil masjid: '
+              '${(state as ProfileOperationFailure).operationMessage}',
+            ),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      },
+      child: _buildProfilePanel(context),
+    );
+  }
+
+  Widget _buildProfilePanel(BuildContext context) {
     return BlocBuilder<ProfileBloc, ProfileState>(
       builder: (context, state) {
         if (state is! ProfileLoaded) {
@@ -224,25 +252,57 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildLogo(MosqueProfile profile) {
+  Widget _buildLogo(MosqueProfile profile, {double radius = 24}) {
     if (profile.logoPath != null && File(profile.logoPath!).existsSync()) {
       return CircleAvatar(
-        radius: 24,
+        radius: radius,
         backgroundImage: FileImage(File(profile.logoPath!)),
       );
     }
     if (profile.logoUrl != null) {
       return CircleAvatar(
-        radius: 24,
+        radius: radius,
         backgroundImage: NetworkImage(profile.logoUrl!),
       );
     }
-    return const CircleAvatar(
-      radius: 24,
+    return CircleAvatar(
+      radius: radius,
       backgroundColor: AppColors.primarySoft,
       foregroundColor: AppColors.primary,
       child: Icon(Icons.mosque_rounded),
     );
+  }
+
+  /// Copies the picked image into app storage: the picker's cache file can
+  /// be deleted by the OS before the next sync uploads it.
+  Future<String?> _pickLogo(BuildContext context) async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 512,
+      );
+      if (picked == null) return null;
+      final dir = await getApplicationDocumentsDirectory();
+      final target = File(
+        p.join(
+          dir.path,
+          'mosque_logo',
+          'logo_${DateTime.now().millisecondsSinceEpoch}'
+              '${p.extension(picked.path).isEmpty ? '.jpg' : p.extension(picked.path)}',
+        ),
+      );
+      await target.parent.create(recursive: true);
+      await File(picked.path).copy(target.path);
+      return target.path;
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Gagal memilih logo: $e')));
+      }
+      return null;
+    }
   }
 
   void _showEditProfileDialog(
@@ -254,64 +314,103 @@ class _SettingsPageState extends State<SettingsPage> {
       text: currentProfile.address,
     );
     final formKey = GlobalKey<FormState>();
+    String? pickedLogoPath;
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Edit Profil Masjid'),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: nameController,
-                decoration: const InputDecoration(labelText: 'Nama Masjid'),
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Nama masjid wajib diisi';
-                  }
-                  if (value.trim().length < 3) {
-                    return 'Nama minimal 3 karakter';
-                  }
-                  return null;
-                },
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Edit Profil Masjid'),
+          content: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildLogo(
+                    MosqueProfile(
+                      name: currentProfile.name,
+                      logoPath: pickedLogoPath ?? currentProfile.logoPath,
+                      logoUrl: currentProfile.logoUrl,
+                    ),
+                    radius: 36,
+                  ),
+                  TextButton.icon(
+                    onPressed: () async {
+                      final path = await _pickLogo(ctx);
+                      if (path != null) {
+                        setDialogState(() => pickedLogoPath = path);
+                      }
+                    },
+                    icon: const Icon(Icons.image_outlined),
+                    label: Text(
+                      pickedLogoPath == null &&
+                              currentProfile.logoPath == null &&
+                              currentProfile.logoUrl == null
+                          ? 'Pilih Logo'
+                          : 'Ganti Logo',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: nameController,
+                    decoration: const InputDecoration(labelText: 'Nama Masjid'),
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Nama masjid wajib diisi';
+                      }
+                      if (value.trim().length < 3) {
+                        return 'Nama minimal 3 karakter';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: addressController,
+                    decoration: const InputDecoration(labelText: 'Alamat'),
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Alamat wajib diisi';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: addressController,
-                decoration: const InputDecoration(labelText: 'Alamat'),
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Alamat wajib diisi';
-                  }
-                  return null;
-                },
-              ),
-            ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (!formKey.currentState!.validate()) return;
+                // Take id/logo from the profile as it is NOW, not when the
+                // dialog opened: a sync may have pulled the real profile (with
+                // its logo) meanwhile.
+                final latestState = context.read<ProfileBloc>().state;
+                final latest = latestState is ProfileLoaded
+                    ? latestState.profile
+                    : currentProfile;
+                final newProfile = MosqueProfile(
+                  id: latest.id,
+                  name: nameController.text.trim(),
+                  address: addressController.text.trim(),
+                  // A newly picked local file is uploaded to the `logos`
+                  // bucket by the next sync, which then stores its URL.
+                  logoPath: pickedLogoPath ?? latest.logoPath,
+                  logoUrl: pickedLogoPath == null ? latest.logoUrl : null,
+                );
+                context.read<ProfileBloc>().add(SaveProfile(newProfile));
+                Navigator.pop(ctx);
+              },
+              child: const Text('Simpan'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (!formKey.currentState!.validate()) return;
-              final newProfile = MosqueProfile(
-                id: currentProfile.id,
-                name: nameController.text.trim(),
-                address: addressController.text.trim(),
-                logoPath: currentProfile.logoPath,
-                logoUrl: currentProfile.logoUrl,
-              );
-              context.read<ProfileBloc>().add(SaveProfile(newProfile));
-              Navigator.pop(ctx);
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
       ),
     );
   }

@@ -52,9 +52,11 @@ Function `admin-users`, yang memegang service role key di sisi server.
 
 ## Backend Supabase
 
-1. Jalankan `supabase_full_setup.sql` di Supabase SQL Editor.
-   Untuk backend yang sudah pernah dibuat, jalankan migrasi tambahan
-   `supabase/migrations/20260604_add_qurban_module.sql`.
+1. Terapkan semua migrasi di `supabase/migrations/` sesuai urutan nama berkas
+   (`supabase db push`), **atau** jalankan `supabase_full_setup.sql` di SQL
+   Editor. Berkas itu dibangkitkan dari seluruh migrasi
+   (`node scripts/build_full_setup.mjs`) dan idempoten, sehingga aman juga
+   dijalankan ulang di backend yang sudah ada.
 2. Deploy Edge Function:
 
 ```bash

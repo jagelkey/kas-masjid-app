@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
+import 'package:flutter/widgets.dart';
 import 'package:injectable/injectable.dart';
 import 'package:masjid_app/data/datasources/remote/sync_service.dart';
 
@@ -10,14 +11,25 @@ class SyncState extends Equatable {
   final bool isSuccess;
   final List<String> errorMessages;
 
+  /// The finished sync was started by the user (sync button / pull to
+  /// refresh), not by the background auto-sync -- only those deserve a
+  /// "Sinkronisasi berhasil" toast.
+  final bool userInitiated;
+
   const SyncState({
     this.isSyncing = false,
     this.isSuccess = true,
     this.errorMessages = const [],
+    this.userInitiated = false,
   });
 
   @override
-  List<Object?> get props => [isSyncing, isSuccess, errorMessages];
+  List<Object?> get props => [
+    isSyncing,
+    isSuccess,
+    errorMessages,
+    userInitiated,
+  ];
 
   factory SyncState.initial() => const SyncState();
   factory SyncState.loading() => const SyncState(isSyncing: true);
@@ -32,6 +44,8 @@ class SyncCubit extends Cubit<SyncState> {
   final SyncService _syncService;
   StreamSubscription? _syncStatusSubscription;
   StreamSubscription? _syncResultSubscription;
+  AppLifecycleListener? _lifecycle;
+  DateTime? _lastResumeSync;
 
   SyncCubit(this._syncService) : super(SyncState.initial()) {
     // Listen to loading status
@@ -44,25 +58,50 @@ class SyncCubit extends Cubit<SyncState> {
 
     // Listen to results (success/failure)
     _syncResultSubscription = _syncService.onSyncResult.listen((result) {
-      if (result.isSuccess) {
-        emit(SyncState.success());
-      } else {
-        emit(SyncState.failure(result.errors));
-      }
+      final manual = _userRequested;
+      _userRequested = false;
+      emit(
+        SyncState(
+          isSyncing: false,
+          isSuccess: result.isSuccess,
+          errorMessages: result.isSuccess ? const [] : result.errors,
+          userInitiated: manual,
+        ),
+      );
     });
 
     // Trigger initial sync on startup
-    Future.microtask(() => forceSync());
+    Future.microtask(() => forceSync(userInitiated: false));
+
+    // Coming back to the app: pull what other devices changed meanwhile
+    // (at most once a minute, so quick app switches don't hammer the server).
+    try {
+      _lifecycle = AppLifecycleListener(
+        onResume: () {
+          final now = DateTime.now();
+          final last = _lastResumeSync;
+          if (last != null && now.difference(last).inMinutes < 1) return;
+          _lastResumeSync = now;
+          forceSync(userInitiated: false);
+        },
+      );
+    } catch (_) {
+      // No WidgetsBinding (plain unit tests): lifecycle sync not needed.
+    }
   }
 
   @override
   Future<void> close() {
+    _lifecycle?.dispose();
     _syncStatusSubscription?.cancel();
     _syncResultSubscription?.cancel();
     return super.close();
   }
 
-  Future<void> forceSync() async {
+  bool _userRequested = false;
+
+  Future<void> forceSync({bool userInitiated = true}) async {
+    if (userInitiated) _userRequested = true;
     await _syncService.syncData();
   }
 

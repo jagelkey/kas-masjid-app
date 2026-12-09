@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io' show SocketException;
+
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
@@ -5,6 +8,7 @@ import 'package:injectable/injectable.dart';
 import 'package:masjid_app/core/router/app_router.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
+import 'package:masjid_app/domain/entities/transaction.dart' as domain_status;
 import 'package:masjid_app/domain/entities/user.dart' as domain;
 import 'package:masjid_app/domain/repositories/user_repository.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -265,21 +269,56 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       }
     }
 
+    // Password and email live in Supabase Auth and can only be changed there.
+    // Changing them offline used to rewrite only the local credential cache:
+    // the offline password then diverged from the real one, and an "offline"
+    // email change re-keyed the local credentials to an address the server
+    // never heard of. Offline, only name/username (replayed by sync) may change.
+    final canPushOnline = _supabase != null && currentState is Authenticated;
+    final wantsPasswordChange =
+        event.password != null && event.password!.isNotEmpty;
+    final wantsEmailChange =
+        newEmail != null && newEmail != currentEmail.toLowerCase();
+    if (!canPushOnline && (wantsPasswordChange || wantsEmailChange)) {
+      emit(
+        const AuthError(
+          'Ganti password atau email perlu koneksi internet. Saat offline '
+          'hanya nama dan username yang dapat diubah.',
+        ),
+      );
+      add(CheckAuthStatus());
+      return;
+    }
+
     // Track what needs to be updated
+    // Set when Supabase "secure email change" is on: auth.updateUser() only
+    // records the new address as pending (user.newEmail) and the current
+    // email stays active until the user clicks the link sent to it.
+    var emailChangePending = false;
 
     // 1. Supabase Update (if online and authenticated)
-    if (_supabase != null && currentState is Authenticated) {
+    if (canPushOnline) {
       try {
         // Update auth user (email and password)
         final authUpdates = UserAttributes(
-          email: newEmail != null && newEmail != currentEmail.toLowerCase()
-              ? newEmail
-              : null,
-          password: event.password,
+          email: wantsEmailChange ? newEmail : null,
+          password: wantsPasswordChange ? event.password : null,
         );
 
         if (authUpdates.email != null || authUpdates.password != null) {
-          await _supabase!.auth.updateUser(authUpdates);
+          final response = await _supabase!.auth.updateUser(authUpdates);
+          if (wantsEmailChange) {
+            // Pending when the server still reports the old address (the new
+            // one then sits in user.newEmail awaiting confirmation).
+            final returnedEmail = response.user?.email?.toLowerCase();
+            emailChangePending = returnedEmail != newEmail;
+            if (emailChangePending) {
+              debugPrint(
+                'Email change pending confirmation '
+                '(newEmail=${response.user?.newEmail})',
+              );
+            }
+          }
         }
 
         // Update user metadata
@@ -305,7 +344,10 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         if (newUsername != null) {
           profileUpdates['username'] = newUsername;
         }
-        if (newEmail != null) {
+        // Only mirror the email into profiles once auth actually switched to
+        // it; while the change awaits confirmation the old address is still
+        // the login identity.
+        if (newEmail != null && !emailChangePending) {
           profileUpdates['email'] = newEmail;
         }
 
@@ -332,13 +374,17 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         // the row is genuinely synced. If it was skipped because we're offline,
         // mark it pendingUpdate so the edit is replayed on reconnect instead of
         // being falsely marked synced and then overwritten on the next login.
-        final didOnlinePush =
-            _supabase != null && currentState is Authenticated;
+        // Only claim "synced" when the row had nothing else pending; an older
+        // unsynced offline edit must still be replayed by the sync engine.
+        final didOnlinePush = canPushOnline;
+        final markSynced = didOnlinePush && currentUserEntity.syncStatus == 0;
         final updatedUser = currentUserEntity.copyWith(
-          email: newEmail ?? currentUserEntity.email,
+          email: emailChangePending
+              ? currentUserEntity.email
+              : (newEmail ?? currentUserEntity.email),
           username: newUsername ?? currentUserEntity.username,
           fullName: newFullName ?? currentUserEntity.fullName,
-          syncStatus: didOnlinePush ? 0 : 2, // 0=synced, 2=pendingUpdate
+          syncStatus: markSynced ? 0 : 2, // 0=synced, 2=pendingUpdate
         );
         await _userRepository.updateUser(updatedUser);
       } catch (e) {
@@ -351,12 +397,17 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
 
     // 3. Local Auth Datasource Update
     try {
+      // Offline the password/email paths were rejected above, so they only
+      // ever reach the local cache after the server accepted them. A pending
+      // (unconfirmed) email change must not re-key the local credentials.
       await _localDatasource.updateProfile(
         currentEmail: currentEmail,
-        newEmail: newEmail,
+        newEmail: emailChangePending ? null : newEmail,
         newUsername: newUsername,
         newFullName: newFullName,
-        newPassword: event.password,
+        newPassword: canPushOnline && wantsPasswordChange
+            ? event.password
+            : null,
         role: currentRole.toString().split('.').last,
         userId: userId,
       );
@@ -367,7 +418,17 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       return;
     }
 
-    emit(const AuthSuccess('Profil berhasil diperbarui'));
+    if (emailChangePending) {
+      emit(
+        AuthSuccess(
+          'Profil diperbarui. Perubahan email belum aktif: buka tautan '
+          'konfirmasi yang dikirim ke $newEmail. Sampai dikonfirmasi, tetap '
+          'login dengan email lama.',
+        ),
+      );
+    } else {
+      emit(const AuthSuccess('Profil berhasil diperbarui'));
+    }
     add(CheckAuthStatus());
   }
 
@@ -442,6 +503,14 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
             try {
               await _supabase!.rpc('claim_first_admin');
             } catch (e) {
+              // signUp() already opened a session. Leaving it in place while
+              // reporting an error produced a hidden logged-in viewer session
+              // that the router treated as authenticated. Drop it first.
+              try {
+                await _supabase!.auth.signOut();
+              } catch (signOutError) {
+                debugPrint('signOut after failed claim: $signOutError');
+              }
               emit(
                 AuthError(
                   'Masjid ini sudah memiliki admin terdaftar. Akun Anda '
@@ -470,7 +539,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
           }
         } catch (e) {
           debugPrint('Supabase registration failed: $e');
-          emit(AuthError('Registrasi online gagal: $e'));
+          emit(AuthError(_registrationErrorMessage(e)));
           return; // FIX: Do not silently fallback to offline registration on error
         }
       }
@@ -646,13 +715,37 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
             return;
           }
         } catch (e) {
-          // If login fails (maybe user doesn't exist on Supabase yet),
-          // Check if it's a valid local user, and if so, MIGRATE them.
-          if (e.toString().contains('Invalid login credentials') ||
-              e.toString().contains('Email not confirmed')) {
-            // Fallback to local verification
+          if (_isNetworkError(e)) {
+            // Server unreachable: the cached credentials below are the only
+            // thing we can check against.
+            debugPrint('Login online gagal (jaringan), coba lokal: $e');
+          } else if (e is AuthException && _isDefinitiveRejection(e)) {
+            // The server answered and said no (wrong password, password
+            // changed/revoked elsewhere, unconfirmed email...). Falling back to
+            // the local hash here let an old or revoked password keep
+            // unlocking the app. The one exception is an account this device
+            // created offline that has not been pushed yet: the server cannot
+            // know it, so its rejection says nothing about the password.
+            final localRow = await _userRepository.getUserByEmail(
+              resolvedEmail,
+            );
+            final isUnsyncedLocalAccount =
+                localRow != null &&
+                localRow.syncStatus ==
+                    domain_status.SyncStatus.pendingCreate.index;
+            if (!isUnsyncedLocalAccount) {
+              await _localDatasource.removeCachedPassword(resolvedEmail);
+              emit(AuthError(_loginRejectionMessage(e)));
+              return;
+            }
           } else {
             debugPrint('Login error: $e');
+            emit(
+              AuthError(
+                'Login gagal: ${e is AuthException ? e.message : e.toString()}',
+              ),
+            );
+            return;
           }
         }
       }
@@ -696,8 +789,17 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     String password,
     Emitter<AuthState> emit,
   ) async {
-    final role = await _resolveRole(user);
-    final username = (user.userMetadata?['username'] as String?)?.toLowerCase();
+    final profile = await _resolveProfile(user);
+    final role = profile.role;
+    // public.profiles is the source of truth for name/username (admins edit
+    // other users through the admin-users function, which updates profiles;
+    // user_metadata is only a best-effort copy and is often stale). Fall back
+    // to metadata only when the profile row could not be read.
+    final username =
+        (profile.username ?? user.userMetadata?['username'] as String?)
+            ?.toLowerCase();
+    final fullName =
+        profile.fullName ?? user.userMetadata?['full_name'] as String?;
 
     // Save Credentials for Offline
     await _localDatasource.saveCredentials(
@@ -705,7 +807,11 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       password: password,
       role: role.toString().split('.').last, // 'admin', etc.
       userId: user.id,
-      metadata: user.userMetadata ?? {},
+      metadata: {
+        ...?user.userMetadata,
+        'full_name': ?fullName,
+        'username': ?username,
+      },
       username: username,
     );
 
@@ -727,7 +833,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
             remoteId: user.id,
             email: user.email!,
             username: username,
-            fullName: user.userMetadata?['full_name'] as String?,
+            fullName: fullName,
             role: role.toString().split('.').last,
             syncStatus: 0,
           ),
@@ -751,7 +857,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
           remoteId: user.id,
           email: user.email!,
           username: username ?? existingUser.username,
-          fullName: user.userMetadata?['full_name'] as String?,
+          fullName: fullName ?? existingUser.fullName,
           role: role.toString().split('.').last,
           syncStatus: 0,
         ),
@@ -794,12 +900,20 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
   /// fall back to metadata, otherwise an attacker could forge the claim and
   /// then simply go offline to make it stick.
   Future<UserRole> _resolveRole(User user) async {
+    return (await _resolveProfile(user)).role;
+  }
+
+  /// Same as [_resolveRole] but also returns the profile's display fields
+  /// (null when the profiles row could not be read) from the same query.
+  Future<({UserRole role, String? fullName, String? username})> _resolveProfile(
+    User user,
+  ) async {
     final client = _supabase;
     if (client != null) {
       try {
         final row = await client
             .from('profiles')
-            .select('role')
+            .select('role, full_name, username')
             .eq('id', user.id)
             .maybeSingle();
         final serverRole = row?['role'] as String?;
@@ -808,19 +922,81 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
           if (email != null) {
             await _localDatasource.saveStoredRole(email, serverRole);
           }
-          return _roleFromName(serverRole);
+          final fullName = (row?['full_name'] as String?)?.trim();
+          final username = (row?['username'] as String?)?.trim();
+          return (
+            role: _roleFromName(serverRole),
+            fullName: (fullName == null || fullName.isEmpty) ? null : fullName,
+            username: (username == null || username.isEmpty) ? null : username,
+          );
         }
       } catch (e) {
         debugPrint('Could not read profiles.role, using cached role: $e');
       }
     }
 
+    var role = UserRole.viewer;
     final email = user.email;
     if (email != null) {
       final cached = await _localDatasource.getStoredRole(email);
-      if (cached != null) return _roleFromName(cached);
+      if (cached != null) role = _roleFromName(cached);
     }
-    return UserRole.viewer;
+    return (role: role, fullName: null, username: null);
+  }
+
+  /// True for failures where the server never gave an answer (no network,
+  /// DNS, timeouts, 5xx). Only these may fall back to offline verification.
+  bool _isNetworkError(Object e) {
+    if (e is AuthRetryableFetchException) return true;
+    if (e is SocketException || e is TimeoutException) return true;
+    // package:http's ClientException (not a direct dependency of this app).
+    if (e.runtimeType.toString() == 'ClientException' ||
+        e.toString().startsWith('ClientException')) {
+      return true;
+    }
+    if (e is AuthException) {
+      final status = int.tryParse(e.statusCode ?? '');
+      if (status == null) return e is AuthUnknownException;
+      return status >= 500;
+    }
+    return false;
+  }
+
+  /// True when Supabase Auth explicitly rejected the credentials (4xx).
+  /// 408/429 are transient and say nothing about the password.
+  bool _isDefinitiveRejection(AuthException e) {
+    if (e is AuthRetryableFetchException) return false;
+    final status = int.tryParse(e.statusCode ?? '');
+    if (status == null) return false;
+    return status >= 400 && status < 500 && status != 408 && status != 429;
+  }
+
+  String _loginRejectionMessage(AuthException e) {
+    final msg = e.message.toLowerCase();
+    if (msg.contains('invalid login credentials') ||
+        e.code == 'invalid_credentials') {
+      return 'Email/username atau password salah.';
+    }
+    if (msg.contains('email not confirmed') ||
+        e.code == 'email_not_confirmed') {
+      return 'Email belum dikonfirmasi. Buka tautan konfirmasi di inbox '
+          'Anda, lalu login kembali.';
+    }
+    return 'Login ditolak server: ${e.message}';
+  }
+
+  String _registrationErrorMessage(Object e) {
+    final text = e is AuthException ? e.message : e.toString();
+    if (text.contains('Pendaftaran publik ditutup') ||
+        text.contains('Database error saving new user')) {
+      return 'Masjid ini sudah terdaftar. Pendaftaran mandiri ditutup — '
+          'minta admin masjid membuatkan akun untuk Anda.';
+    }
+    if (_isNetworkError(e)) {
+      return 'Registrasi gagal: perlu koneksi internet. Periksa koneksi '
+          'Anda lalu coba lagi.';
+    }
+    return 'Registrasi online gagal: $text';
   }
 
   Future<void> _onLogoutRequested(
@@ -829,13 +1005,25 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
   ) async {
     globalAuthNotifier.setOffline(false);
     globalAuthNotifier.setRole(null);
+    // Forget the local "last logged in" pointer FIRST and independently of
+    // the server call: signOut() can throw offline, which used to skip this
+    // and the next app start silently restored the logged-out user via
+    // CheckAuthStatus -> AuthOffline.
     try {
-      if (_supabase != null) {
-        await _supabase!.auth.signOut();
-      }
       await _localDatasource.clearCredentials();
       // Jangan panggil await _appDatabase.clearAllData(); karena akan menghapus semua data transaksi dan aktivitas
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('clearCredentials failed on logout: $e');
+    }
+    try {
+      if (_supabase != null) {
+        // gotrue removes the local session before the network revoke, so a
+        // network failure here still leaves the device signed out.
+        await _supabase!.auth.signOut();
+      }
+    } catch (e) {
+      debugPrint('Supabase signOut failed (likely offline): $e');
+    }
     emit(Unauthenticated());
   }
 }

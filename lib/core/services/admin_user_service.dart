@@ -1,7 +1,17 @@
+import 'dart:async';
+import 'dart:io' show SocketException;
+
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-enum AdminUserFailureKind { offline, backendUnavailable, failed }
+/// - [offline]: no client/session on this device (app is in offline mode).
+/// - [network]: the request never got an answer (no connectivity, DNS,
+///   timeout). Safe to queue the operation for a later sync.
+/// - [backendUnavailable]: the admin-users Edge Function is not deployed.
+/// - [failed]: the server answered and refused (403, duplicate email, the
+///   last-admin guard, validation...). Do NOT queue it locally: replaying it
+///   later would fail the same way.
+enum AdminUserFailureKind { offline, network, backendUnavailable, failed }
 
 class AdminUserResult {
   final bool isSuccess;
@@ -39,6 +49,12 @@ class AdminUserResult {
 
   bool get isBackendUnavailable =>
       failureKind == AdminUserFailureKind.backendUnavailable;
+
+  /// True when the failure means "could not reach the server" rather than
+  /// "the server said no".
+  bool get isNetworkFailure =>
+      failureKind == AdminUserFailureKind.offline ||
+      failureKind == AdminUserFailureKind.network;
 }
 
 class AdminUserService {
@@ -137,13 +153,48 @@ class AdminUserService {
           kind: AdminUserFailureKind.backendUnavailable,
         );
       }
-      return AdminUserResult.failure('Admin user backend gagal dipanggil: $e');
+      // The function answers refusals as JSON {success:false, error:...}
+      // with a 4xx/5xx status (e.g. 403 role check, 409 last-admin guard,
+      // duplicate email). Surface that message instead of the raw exception.
+      final serverMessage = _extractErrorMessage(e.details);
+      if (serverMessage != null) {
+        return AdminUserResult.failure(serverMessage);
+      }
+      return AdminUserResult.failure(
+        'Admin user backend gagal (HTTP ${e.status}): '
+        '${e.reasonPhrase ?? e.details ?? ''}',
+      );
     } catch (e) {
       debugPrint('Admin user function failed: $e');
+      if (_isNetworkError(e)) {
+        return AdminUserResult.failure(
+          'Tidak dapat terhubung ke server. Periksa koneksi internet.',
+          kind: AdminUserFailureKind.network,
+        );
+      }
       return AdminUserResult.failure(
         'Admin user backend belum tersedia atau gagal dipanggil: $e',
       );
     }
+  }
+
+  String? _extractErrorMessage(dynamic details) {
+    if (details is Map) {
+      final error = details['error'] ?? details['message'];
+      if (error != null && error.toString().trim().isNotEmpty) {
+        return error.toString();
+      }
+    } else if (details is String && details.trim().isNotEmpty) {
+      return details;
+    }
+    return null;
+  }
+
+  bool _isNetworkError(Object e) {
+    if (e is SocketException || e is TimeoutException) return true;
+    // package:http's ClientException (not a direct dependency of this app).
+    return e.runtimeType.toString() == 'ClientException' ||
+        e.toString().startsWith('ClientException');
   }
 
   bool _isMissingFunction(FunctionException e) {

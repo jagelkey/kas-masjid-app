@@ -25,6 +25,7 @@ if exist ".env" (
     for /f "usebackq eol=# tokens=1,* delims==" %%A in (".env") do (
         if /i "%%A"=="SUPABASE_URL" if not defined SUPABASE_URL set "SUPABASE_URL=%%~B"
         if /i "%%A"=="SUPABASE_ANON_KEY" if not defined SUPABASE_ANON_KEY set "SUPABASE_ANON_KEY=%%~B"
+        if /i "%%A"=="UPDATE_REPO" if not defined UPDATE_REPO set "UPDATE_REPO=%%~B"
     )
 )
 
@@ -81,7 +82,8 @@ echo This may take a few minutes...
 echo Building optimized APK for Infinix (arm64-v8a)...
 flutter build apk --split-per-abi --release ^
     --dart-define=SUPABASE_URL=%SUPABASE_URL% ^
-    --dart-define=SUPABASE_ANON_KEY=%SUPABASE_ANON_KEY%
+    --dart-define=SUPABASE_ANON_KEY=%SUPABASE_ANON_KEY% ^
+    --dart-define=UPDATE_REPO=%UPDATE_REPO%
 echo.
 
 if %ERRORLEVEL% NEQ 0 (

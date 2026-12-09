@@ -6,6 +6,12 @@ import 'package:masjid_app/domain/entities/transaction.dart' as domain;
 import 'package:masjid_app/domain/repositories/transaction_repository.dart';
 
 import 'package:masjid_app/domain/repositories/audit_log_repository.dart';
+import 'package:uuid/uuid.dart';
+
+// Audit log record ids are the row's server id (UUID), which is the same on
+// every device. The local SQLite id differs per device and meant nothing on
+// the server. Rows without a server id (deleted before ever syncing) are
+// tagged "local:<id>" so they are never mistaken for a server id.
 
 @LazySingleton(as: TransactionRepository)
 class TransactionRepositoryImpl implements TransactionRepository {
@@ -54,13 +60,13 @@ class TransactionRepositoryImpl implements TransactionRepository {
 
   @override
   Future<List<domain.Transaction>> getTransactions() async {
-    final rows = await (_db.select(_db.transactions)
-          ..where(
-            (t) => t.syncStatus.isNotValue(
-              domain.SyncStatus.pendingDelete.index,
-            ),
-          ))
-        .get();
+    final rows =
+        await (_db.select(_db.transactions)..where(
+              (t) => t.syncStatus.isNotValue(
+                domain.SyncStatus.pendingDelete.index,
+              ),
+            ))
+            .get();
     return rows.map((row) => _mapToDomain(row)).toList();
   }
 
@@ -69,12 +75,13 @@ class TransactionRepositoryImpl implements TransactionRepository {
     // Wrapped in a transaction so the audit trail entry can never be lost
     // (or the write silently un-recorded) if the app is killed between the
     // two statements.
+    final remoteId = transaction.remoteId ?? const Uuid().v4();
     await _db.transaction(() async {
       await _db
           .into(_db.transactions)
           .insert(
             TransactionsCompanion(
-              remoteId: Value(transaction.remoteId),
+              remoteId: Value(remoteId),
               type: Value(transaction.type),
               amount: Value(transaction.amount),
               category: Value(transaction.category),
@@ -91,6 +98,7 @@ class TransactionRepositoryImpl implements TransactionRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'transactions',
+        recordId: remoteId,
         description:
             'Transaction: ${transaction.category} - ${transaction.amount}',
       );
@@ -106,7 +114,15 @@ class TransactionRepositoryImpl implements TransactionRepository {
       _db.transactions,
     )..where((t) => t.id.equals(transaction.id!))).getSingleOrNull();
 
-    if (existing == null) return;
+    if (existing == null) {
+      // Deleted meanwhile (e.g. pulled from another device while the edit
+      // form was open). Returning silently reported "berhasil" for an edit
+      // that was never stored.
+      throw Exception(
+        'Transaksi ini sudah dihapus (mungkin dari perangkat lain). '
+        'Perubahan tidak disimpan.',
+      );
+    }
     if (existing.source == domain.TransactionSource.qurban) {
       throw Exception(
         'Transaksi iuran qurban hanya bisa diedit dari menu Qurban',
@@ -116,12 +132,14 @@ class TransactionRepositoryImpl implements TransactionRepository {
     final newSyncStatus = existing.syncStatus == domain.SyncStatus.pendingCreate
         ? domain.SyncStatus.pendingCreate
         : domain.SyncStatus.pendingUpdate;
+    final remoteId = existing.remoteId ?? const Uuid().v4();
 
     await _db.transaction(() async {
       await (_db.update(
         _db.transactions,
       )..where((t) => t.id.equals(transaction.id!))).write(
         TransactionsCompanion(
+          remoteId: Value(remoteId),
           type: Value(transaction.type),
           amount: Value(transaction.amount),
           category: Value(transaction.category),
@@ -139,7 +157,7 @@ class TransactionRepositoryImpl implements TransactionRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'transactions',
-        recordId: transaction.id.toString(),
+        recordId: remoteId,
         description:
             'Updated Transaction: ${transaction.category} - ${transaction.amount}',
       );
@@ -182,7 +200,7 @@ class TransactionRepositoryImpl implements TransactionRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'transactions',
-        recordId: id.toString(),
+        recordId: transaction.remoteId ?? 'local:$id',
         description:
             'Deleted Transaction: ${transaction.category} - ${transaction.amount}',
       );

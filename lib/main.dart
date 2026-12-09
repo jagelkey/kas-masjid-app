@@ -20,6 +20,9 @@ import 'package:masjid_app/presentation/blocs/qurban/qurban_bloc.dart';
 import 'package:masjid_app/presentation/blocs/sync/sync_cubit.dart';
 import 'package:masjid_app/domain/repositories/mosque_profile_repository.dart';
 import 'package:masjid_app/core/constants/env.dart';
+import 'package:masjid_app/core/update/app_updater.dart';
+import 'package:masjid_app/presentation/blocs/update/update_cubit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   // runZonedGuarded + the framework error hooks below make uncaught errors
@@ -62,7 +65,8 @@ void main() {
       };
 
       await _bootstrapApp();
-      runApp(const MyApp());
+      final updateCubit = await _createUpdateCubit();
+      runApp(MyApp(updateCubit: updateCubit));
     },
     (error, stack) {
       debugPrint('Uncaught zone error: $error\n$stack');
@@ -91,8 +95,24 @@ Future<void> _bootstrapApp() async {
   }
 }
 
+/// Pembaruan APK otomatis. Kegagalan di sini tidak boleh menghalangi aplikasi
+/// terbuka; tanpa `UPDATE_REPO` fitur ini hanya diam (kartu "Versi aplikasi"
+/// tetap tampil).
+Future<UpdateCubit> _createUpdateCubit() async {
+  final prefs = await SharedPreferences.getInstance();
+  final cubit = UpdateCubit(prefs: prefs, feed: HttpUpdateFeed());
+  unawaited(
+    cubit.start().catchError((Object e) {
+      debugPrint('Update init failed: $e');
+    }),
+  );
+  return cubit;
+}
+
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, required this.updateCubit});
+
+  final UpdateCubit updateCubit;
 
   @override
   Widget build(BuildContext context) {
@@ -118,9 +138,11 @@ class MyApp extends StatelessWidget {
           create: (context) => getIt<QurbanBloc>()..add(LoadQurban()),
         ),
         BlocProvider<SyncCubit>(create: (context) => getIt<SyncCubit>()),
+        BlocProvider<UpdateCubit>.value(value: updateCubit),
       ],
       child: MaterialApp.router(
         title: 'Manajemen Kas Masjid',
+        debugShowCheckedModeBanner: false,
         theme: AppTheme.light,
         routerConfig: appRouter,
         locale: const Locale('id'),

@@ -52,13 +52,18 @@ class UserRepositoryImpl implements UserRepository {
               username: Value(user.username),
               fullName: Value(user.fullName),
               role: Value(user.role),
-              syncStatus: Value(domain_status.SyncStatus.pendingCreate),
+              // Respect the caller's status: a user the server already has
+              // (online admin creation, registration, login) must be stored
+              // as synced, otherwise the sync engine would try to create it
+              // a second time. Only offline-created users are pendingCreate.
+              syncStatus: Value(_syncStatusFromIndex(user.syncStatus)),
             ),
           );
 
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'users',
+        recordId: user.remoteId,
         description: 'User: ${user.fullName} (${user.role})',
       );
     });
@@ -74,30 +79,52 @@ class UserRepositoryImpl implements UserRepository {
     )..where((t) => t.id.equals(user.id!))).getSingleOrNull();
     if (existing == null) return;
 
-    // Preserve pendingCreate: a new user that hasn't been synced yet should
-    // remain pendingCreate even after an edit — otherwise the update would
-    // mark it as synced locally without ever pushing to the server.
-    final newSyncStatus =
-        existing.syncStatus == domain_status.SyncStatus.pendingCreate
-            ? domain_status.SyncStatus.pendingCreate
-            : domain_status.SyncStatus.pendingUpdate;
+    // A caller that explicitly reports `synced` has just confirmed the row
+    // against the server (login refresh, online profile edit, a pending user
+    // promoted via the admin-users function), so store it as synced.
+    // Otherwise preserve pendingCreate: a new user that hasn't been synced yet
+    // should remain pendingCreate even after an edit -- otherwise the update
+    // would mark it as synced locally without ever pushing to the server.
+    final domain_status.SyncStatus newSyncStatus;
+    if (user.syncStatus == domain_status.SyncStatus.synced.index) {
+      newSyncStatus = domain_status.SyncStatus.synced;
+    } else if (existing.syncStatus == domain_status.SyncStatus.pendingCreate) {
+      newSyncStatus = domain_status.SyncStatus.pendingCreate;
+    } else {
+      newSyncStatus = domain_status.SyncStatus.pendingUpdate;
+    }
 
     await _db.transaction(() async {
       await (_db.update(_db.users)..where((t) => t.id.equals(user.id!))).write(
         UsersCompanion(
+          // Keep the server id in step: legacy rows matched on login and
+          // pending users promoted to the server get their real auth id here.
+          // Never clear an existing remoteId with null.
+          remoteId: user.remoteId != null
+              ? Value(user.remoteId)
+              : const Value.absent(),
           email: Value(user.email),
           fullName: Value(user.fullName),
           username: Value(user.username),
           role: Value(user.role),
           syncStatus: Value(newSyncStatus),
-          updatedAt: Value(DateTime.now()),
+          // The profiles pull cursor is MAX(updatedAt) over synced rows, so a
+          // synced row must never carry this device's clock: stamping "now"
+          // on every login made the next pull skip every profile change made
+          // since the last real sync. Null = "server time unknown" (ignored by
+          // the cursor; the next pull overwrites the row with server values).
+          updatedAt: newSyncStatus == domain_status.SyncStatus.synced
+              ? const Value(null)
+              : Value(DateTime.now()),
         ),
       );
 
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'users',
-        recordId: user.id.toString(),
+        // Server (auth) id, the same on every device; see
+        // TransactionRepositoryImpl for the record-id convention.
+        recordId: user.remoteId ?? existing.remoteId ?? 'local:${user.id}',
         description: 'Updated User: ${user.fullName}',
       );
     });
@@ -122,7 +149,8 @@ class UserRepositoryImpl implements UserRepository {
     // SQL, so the check always passed vacuously for any user with no
     // stored full name, without anyone intending that as a valid outcome.
     final trimmedFullName = user.fullName?.trim();
-    final relatedActivities = (trimmedFullName == null || trimmedFullName.isEmpty)
+    final relatedActivities =
+        (trimmedFullName == null || trimmedFullName.isEmpty)
         ? const <ActivityEntity>[]
         : await (_db.select(
             _db.activities,
@@ -152,7 +180,7 @@ class UserRepositoryImpl implements UserRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'users',
-        recordId: id.toString(),
+        recordId: user.remoteId ?? 'local:$id',
         description: 'Deleted User: ${user.fullName}',
       );
     });
@@ -194,6 +222,13 @@ class UserRepositoryImpl implements UserRepository {
     )..where((t) => t.id.equals(id))).getSingleOrNull();
     if (row == null) return null;
     return _mapToDomain(row);
+  }
+
+  domain_status.SyncStatus _syncStatusFromIndex(int index) {
+    if (index < 0 || index >= domain_status.SyncStatus.values.length) {
+      return domain_status.SyncStatus.pendingCreate;
+    }
+    return domain_status.SyncStatus.values[index];
   }
 
   domain.UserEntity _mapToDomain(UserEntity row) {

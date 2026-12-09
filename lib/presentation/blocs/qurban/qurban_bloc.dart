@@ -182,9 +182,16 @@ class QurbanLoaded extends QurbanState {
   ];
 }
 
+// Monotonic id stamped on every operation result. Bloc drops an emit equal
+// to the current state, so without it a second identical failure (same
+// message, unchanged data) was swallowed and the form's save button kept
+// spinning forever.
+int _qurbanOperationSeq = 0;
+
 class QurbanOperationSuccess extends QurbanLoaded {
   final String operationMessage;
   final bool shouldPop;
+  final int operationId = ++_qurbanOperationSeq;
 
   QurbanOperationSuccess(
     QurbanLoaded state,
@@ -200,11 +207,17 @@ class QurbanOperationSuccess extends QurbanLoaded {
        );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage, shouldPop];
+  List<Object?> get props => [
+    ...super.props,
+    operationMessage,
+    shouldPop,
+    operationId,
+  ];
 }
 
 class QurbanOperationFailure extends QurbanLoaded {
   final String operationMessage;
+  final int operationId = ++_qurbanOperationSeq;
 
   QurbanOperationFailure(QurbanLoaded state, this.operationMessage)
     : super(
@@ -217,7 +230,7 @@ class QurbanOperationFailure extends QurbanLoaded {
       );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage];
+  List<Object?> get props => [...super.props, operationMessage, operationId];
 }
 
 class QurbanError extends QurbanState {
@@ -416,29 +429,32 @@ class QurbanBloc extends Bloc<QurbanEvent, QurbanState> {
     bool refreshPackages = false,
     bool shouldPop = false,
   }) async {
+    // Always emit an operation result, even before the first data load
+    // finished: the forms only listen for QurbanOperationSuccess/Failure, so
+    // skipping the emit (or emitting QurbanError) left them spinning. If the
+    // bloc wasn't loaded yet, restore the previous state right after so the
+    // list page keeps showing its loading/error view.
+    // The base is read AFTER the awaits, because the watch stream may have
+    // emitted fresher progress while the operation was running.
     try {
       await operation();
-      if (state is QurbanLoaded) {
-        final current = state as QurbanLoaded;
-        final packages = refreshPackages
-            ? await _repository.getPackages()
-            : current.packages;
-        emit(
-          QurbanOperationSuccess(
-            current.copyWith(packages: packages),
-            successMessage,
-            shouldPop: shouldPop,
-          ),
-        );
-      }
+      final packages = refreshPackages ? await _repository.getPackages() : null;
+      final previous = state;
+      final base = previous is QurbanLoaded ? previous : const QurbanLoaded();
+      emit(
+        QurbanOperationSuccess(
+          base.copyWith(packages: packages),
+          successMessage,
+          shouldPop: shouldPop,
+        ),
+      );
+      if (previous is! QurbanLoaded) emit(previous);
     } catch (e) {
-      if (state is QurbanLoaded) {
-        emit(
-          QurbanOperationFailure(state as QurbanLoaded, '$failurePrefix: $e'),
-        );
-      } else {
-        emit(QurbanError('$failurePrefix: $e'));
-      }
+      final previous = state;
+      final base = previous is QurbanLoaded ? previous : const QurbanLoaded();
+      final message = e.toString().replaceFirst('Exception: ', '');
+      emit(QurbanOperationFailure(base, '$failurePrefix: $message'));
+      if (previous is! QurbanLoaded) emit(previous);
     }
   }
 

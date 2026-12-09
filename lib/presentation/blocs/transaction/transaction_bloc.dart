@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
@@ -98,8 +100,14 @@ class TransactionLoaded extends TransactionState {
   // state.filterDateRange. Build TransactionLoaded explicitly instead.
 }
 
+// Monotonic id stamped on every operation result. Bloc drops an emit equal
+// to the current state, so a repeated identical failure (same message,
+// unchanged list) used to be swallowed and the form kept spinning.
+int _transactionOperationSeq = 0;
+
 class TransactionOperationFailure extends TransactionLoaded {
   final String operationMessage;
+  final int operationId = ++_transactionOperationSeq;
 
   TransactionOperationFailure(TransactionLoaded state, this.operationMessage)
     : super(
@@ -114,11 +122,12 @@ class TransactionOperationFailure extends TransactionLoaded {
       );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage];
+  List<Object?> get props => [...super.props, operationMessage, operationId];
 }
 
 class TransactionOperationSuccess extends TransactionLoaded {
   final String operationMessage;
+  final int operationId = ++_transactionOperationSeq;
 
   TransactionOperationSuccess(TransactionLoaded state, this.operationMessage)
     : super(
@@ -133,7 +142,7 @@ class TransactionOperationSuccess extends TransactionLoaded {
       );
 
   @override
-  List<Object?> get props => [...super.props, operationMessage];
+  List<Object?> get props => [...super.props, operationMessage, operationId];
 }
 
 class TransactionError extends TransactionState {
@@ -148,6 +157,13 @@ class TransactionError extends TransactionState {
 class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
   final TransactionRepository _repository;
 
+  /// Latest DB snapshot, so the "this month" totals can be recomputed when
+  /// the calendar month changes without waiting for the next DB write.
+  List<Transaction>? _lastTransactions;
+  DateTime _computedFor = DateTime.now();
+  Timer? _monthTimer;
+  AppLifecycleListener? _lifecycle;
+
   TransactionBloc(this._repository) : super(TransactionInitial()) {
     on<LoadTransactions>(_onLoadTransactions, transformer: restartable());
     // restartable(): if the DB stream emits again before the previous
@@ -161,6 +177,41 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
     on<UpdateTransactionEvent>(_onUpdateTransaction, transformer: droppable());
     on<DeleteTransactionEvent>(_onDeleteTransaction, transformer: droppable());
     on<ApplyFilterEvent>(_onApplyFilter);
+    _scheduleMonthRollover();
+    try {
+      _lifecycle = AppLifecycleListener(onResume: _refreshIfMonthChanged);
+    } catch (_) {
+      // No WidgetsBinding (plain unit tests).
+    }
+  }
+
+  void _refreshIfMonthChanged() {
+    final now = DateTime.now();
+    final last = _lastTransactions;
+    if (isClosed || last == null) return;
+    if (now.year == _computedFor.year && now.month == _computedFor.month) {
+      return;
+    }
+    add(TransactionsUpdated(last));
+  }
+
+  /// Fires at the next local month start; a phone left open on the
+  /// dashboard otherwise kept showing last month's income/expense.
+  void _scheduleMonthRollover() {
+    _monthTimer?.cancel();
+    final now = DateTime.now();
+    final next = DateTime(now.year, now.month + 1, 1, 0, 0, 1);
+    _monthTimer = Timer(next.difference(now), () {
+      _refreshIfMonthChanged();
+      _scheduleMonthRollover();
+    });
+  }
+
+  @override
+  Future<void> close() {
+    _monthTimer?.cancel();
+    _lifecycle?.dispose();
+    return super.close();
   }
 
   Future<void> _onLoadTransactions(
@@ -186,6 +237,8 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
     TransactionsUpdated event,
     Emitter<TransactionState> emit,
   ) async {
+    _lastTransactions = event.transactions;
+    _computedFor = DateTime.now();
     try {
       final totalBalance = await _repository.getTotalBalance();
       final income = await _repository.getIncomeThisMonth();
@@ -335,85 +388,66 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
   Future<void> _onAddTransaction(
     AddTransactionEvent event,
     Emitter<TransactionState> emit,
-  ) async {
-    try {
-      await _repository.addTransaction(event.transaction);
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationSuccess(
-            state as TransactionLoaded,
-            'Transaksi berhasil ditambahkan',
-          ),
-        );
-      }
-      // Stream will trigger update
-    } catch (e) {
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationFailure(
-            state as TransactionLoaded,
-            'Gagal menambah transaksi: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(TransactionError('Gagal menambah transaksi: ${e.toString()}'));
-      }
-    }
-  }
+  ) => _runOperation(
+    emit,
+    () => _repository.addTransaction(event.transaction),
+    'Transaksi berhasil ditambahkan',
+    'Gagal menambah transaksi',
+  );
 
   Future<void> _onUpdateTransaction(
     UpdateTransactionEvent event,
     Emitter<TransactionState> emit,
-  ) async {
-    try {
-      await _repository.updateTransaction(event.transaction);
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationSuccess(
-            state as TransactionLoaded,
-            'Transaksi berhasil diupdate',
-          ),
-        );
-      }
-    } catch (e) {
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationFailure(
-            state as TransactionLoaded,
-            'Gagal mengupdate transaksi: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(TransactionError('Gagal mengupdate transaksi: ${e.toString()}'));
-      }
-    }
-  }
+  ) => _runOperation(
+    emit,
+    () => _repository.updateTransaction(event.transaction),
+    'Transaksi berhasil diupdate',
+    'Gagal mengupdate transaksi',
+  );
 
   Future<void> _onDeleteTransaction(
     DeleteTransactionEvent event,
     Emitter<TransactionState> emit,
+  ) => _runOperation(
+    emit,
+    () => _repository.deleteTransaction(event.id),
+    'Transaksi berhasil dihapus',
+    'Gagal menghapus transaksi',
+  );
+
+  // Always emits a TransactionOperationSuccess/Failure. Previously the result
+  // was only emitted when the state was already TransactionLoaded; before the
+  // first load finished (or after a load error) the form, which listens only
+  // for these two states, spun forever. When the bloc isn't loaded yet the
+  // result is built on an empty TransactionLoaded and the previous state is
+  // restored right after, so the list keeps its loading/error view.
+  // The base state is read after the await so that a fresher list emitted
+  // by the watch stream meanwhile isn't overwritten.
+  Future<void> _runOperation(
+    Emitter<TransactionState> emit,
+    Future<void> Function() operation,
+    String successMessage,
+    String failurePrefix,
   ) async {
     try {
-      await _repository.deleteTransaction(event.id);
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationSuccess(
-            state as TransactionLoaded,
-            'Transaksi berhasil dihapus',
-          ),
-        );
-      }
+      await operation();
+      final previous = state;
+      emit(
+        TransactionOperationSuccess(
+          previous is TransactionLoaded ? previous : const TransactionLoaded(),
+          successMessage,
+        ),
+      );
+      if (previous is! TransactionLoaded) emit(previous);
     } catch (e) {
-      if (state is TransactionLoaded) {
-        emit(
-          TransactionOperationFailure(
-            state as TransactionLoaded,
-            'Gagal menghapus transaksi: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(TransactionError('Gagal menghapus transaksi: ${e.toString()}'));
-      }
+      final previous = state;
+      emit(
+        TransactionOperationFailure(
+          previous is TransactionLoaded ? previous : const TransactionLoaded(),
+          '$failurePrefix: ${e.toString()}',
+        ),
+      );
+      if (previous is! TransactionLoaded) emit(previous);
     }
   }
 }

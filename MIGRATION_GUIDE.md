@@ -19,8 +19,9 @@ Project ini sudah menyertakan file SQL untuk otomatisasi setup database.
 
 1. Di Supabase Dashboard project baru Anda, buka menu **SQL Editor** (icon `>_` di sidebar kiri).
 2. Klik **New Query**.
-3. Buka file `supabase_migration.sql` yang ada di root folder project ini.
-4. Copy semua isi dari `supabase_migration.sql` dan Paste ke dalam SQL Editor di Supabase.
+3. Buka file `supabase_full_setup.sql` yang ada di root folder project ini
+   (gabungan semua `supabase/migrations/*.sql`, idempoten).
+4. Copy semua isi dari `supabase_full_setup.sql` dan Paste ke dalam SQL Editor di Supabase.
 5. Klik tombol **Run** di pojok kanan bawah.
 
 > **Apa yang dilakukan script ini?**

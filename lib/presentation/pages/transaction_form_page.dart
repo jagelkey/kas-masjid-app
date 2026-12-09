@@ -54,6 +54,12 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
   // string, not just the trailing one -- so a decimal amount of 100.05 (which
   // can arrive from the server, where amount is numeric) was prefilled as
   // "10005" and saved back 100x too large.
+  static final _amountPattern = RegExp(r'^\d*([.,]\d{0,2})?$');
+  static final _amountInputFormatter = TextInputFormatter.withFunction(
+    (oldValue, newValue) =>
+        _amountPattern.hasMatch(newValue.text) ? newValue : oldValue,
+  );
+
   static String _formatAmountForInput(double amount) {
     if (amount == amount.roundToDouble() && amount.abs() < 1e15) {
       return amount.toStringAsFixed(0);
@@ -454,8 +460,14 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
 
                 TextFormField(
                   controller: _amountController,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  // digitsOnly stripped the separator from a prefilled decimal
+                  // amount (100.05 -> 10005), so a save multiplied it by 100.
+                  // Accept one '.' or ',' with at most 2 decimals -- exactly
+                  // what _submitForm parses (',' is normalised to '.').
+                  inputFormatters: [_amountInputFormatter],
                   decoration: const InputDecoration(
                     labelText: 'Nominal (Rp)',
                     border: OutlineInputBorder(),

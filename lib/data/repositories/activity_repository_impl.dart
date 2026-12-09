@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 import 'package:injectable/injectable.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/domain/entities/activity.dart' as domain;
@@ -50,12 +51,15 @@ class ActivityRepositoryImpl implements ActivityRepository {
     // Wrapped in a transaction so the audit trail entry can never be lost
     // (or the write silently un-recorded) if the app is killed between the
     // two statements.
+    // Server id assigned up front so the audit log can reference it (see
+    // TransactionRepositoryImpl); sync upserts on it either way.
+    final remoteId = activity.remoteId ?? const Uuid().v4();
     await _db.transaction(() async {
       await _db
           .into(_db.activities)
           .insert(
             ActivitiesCompanion(
-              remoteId: Value(activity.remoteId),
+              remoteId: Value(remoteId),
               title: Value(activity.title),
               description: Value(activity.description),
               type: Value(activity.type),
@@ -68,6 +72,7 @@ class ActivityRepositoryImpl implements ActivityRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'activities',
+        recordId: remoteId,
         description: 'Activity: ${activity.title} (${activity.type})',
       );
     });
@@ -82,18 +87,28 @@ class ActivityRepositoryImpl implements ActivityRepository {
       _db.activities,
     )..where((t) => t.id.equals(activity.id!))).getSingleOrNull();
 
-    if (existing == null) return;
+    if (existing == null) {
+      // Deleted meanwhile (e.g. pulled from another device while the edit
+      // form was open). Returning silently reported "berhasil" for an edit
+      // that was never stored.
+      throw Exception(
+        'Kegiatan ini sudah dihapus (mungkin dari perangkat lain). '
+        'Perubahan tidak disimpan.',
+      );
+    }
 
     final newSyncStatus =
         existing.syncStatus == domain_status.SyncStatus.pendingCreate
         ? domain_status.SyncStatus.pendingCreate
         : domain_status.SyncStatus.pendingUpdate;
+    final remoteId = existing.remoteId ?? const Uuid().v4();
 
     await _db.transaction(() async {
       await (_db.update(
         _db.activities,
       )..where((t) => t.id.equals(activity.id!))).write(
         ActivitiesCompanion(
+          remoteId: Value(remoteId),
           title: Value(activity.title),
           description: Value(activity.description),
           type: Value(activity.type),
@@ -107,7 +122,7 @@ class ActivityRepositoryImpl implements ActivityRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'activities',
-        recordId: activity.id.toString(),
+        recordId: remoteId,
         description: 'Updated Activity: ${activity.title}',
       );
     });
@@ -122,9 +137,7 @@ class ActivityRepositoryImpl implements ActivityRepository {
 
     await _db.transaction(() async {
       if (activity.remoteId != null) {
-        await (_db.update(
-          _db.activities,
-        )..where((t) => t.id.equals(id))).write(
+        await (_db.update(_db.activities)..where((t) => t.id.equals(id))).write(
           ActivitiesCompanion(
             syncStatus: Value(domain_status.SyncStatus.pendingDelete),
             updatedAt: Value(DateTime.now()),
@@ -137,7 +150,7 @@ class ActivityRepositoryImpl implements ActivityRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'activities',
-        recordId: id.toString(),
+        recordId: activity.remoteId ?? 'local:$id',
         description: 'Deleted Activity: ${activity.title}',
       );
     });

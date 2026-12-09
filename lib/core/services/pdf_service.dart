@@ -21,8 +21,7 @@ class PdfService {
     String? title,
   }) async {
     final doc = pw.Document();
-    final font = await PdfGoogleFonts.interRegular();
-    final boldFont = await PdfGoogleFonts.interBold();
+    final (font, boldFont) = await _loadFonts();
 
     // Single, timeout-guarded logo loader (was duplicated inline here).
     final logoImage = await _loadLogo(profile);
@@ -56,8 +55,7 @@ class PdfService {
     String period = 'Progress Iuran Qurban',
   }) async {
     final doc = pw.Document();
-    final font = await PdfGoogleFonts.interRegular();
-    final boldFont = await PdfGoogleFonts.interBold();
+    final (font, boldFont) = await _loadFonts();
     final logoImage = await _loadLogo(profile);
 
     doc.addPage(
@@ -82,6 +80,27 @@ class PdfService {
       onLayout: (PdfPageFormat format) async => doc.save(),
       name: 'Laporan_Qurban_${DateFormat('dd_MM_yyyy').format(DateTime.now())}',
     );
+  }
+
+  // Inter is fetched from Google Fonts at export time (cached afterwards by
+  // the printing package). On a device that is offline -- or has never been
+  // online since install -- that fetch throws (or stalls), which used to make
+  // PDF export fail outright in an offline-first app. Fall back to the PDF
+  // standard Helvetica fonts, which are built into every PDF reader and need
+  // no download.
+  Future<(pw.Font, pw.Font)> _loadFonts() async {
+    try {
+      final regular = await PdfGoogleFonts.interRegular().timeout(
+        const Duration(seconds: 8),
+      );
+      final bold = await PdfGoogleFonts.interBold().timeout(
+        const Duration(seconds: 8),
+      );
+      return (regular, bold);
+    } catch (e) {
+      debugPrint('PDF font download failed, using built-in Helvetica: $e');
+      return (pw.Font.helvetica(), pw.Font.helveticaBold());
+    }
   }
 
   pw.Widget _buildHeader(

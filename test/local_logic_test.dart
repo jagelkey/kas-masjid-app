@@ -136,29 +136,41 @@ void main() {
       expect(deletedTx.syncStatus, domain.SyncStatus.pendingDelete);
     });
 
-    test('Delete transaction removes record if NOT synced', () async {
-      // 1. Add a local-only transaction
-      await repository.addTransaction(
-        domain.Transaction(
-          type: domain.TransactionType.income,
-          amount: 1000.0,
-          category: 'Local',
-          date: DateTime.now(),
-          syncStatus: domain.SyncStatus.pendingCreate,
-        ),
-      );
+    // Every transaction now gets its server id at creation (so audit logs
+    // can reference it), so a never-synced delete is queued like any other:
+    // removing the row outright while an auto-sync might be uploading it
+    // could leave an orphan income on the server. Sync's soft-delete treats
+    // "never reached the server" as done and drops the row.
+    test(
+      'Delete of a never-synced transaction hides it and queues the delete',
+      () async {
+        // 1. Add a local-only transaction
+        await repository.addTransaction(
+          domain.Transaction(
+            type: domain.TransactionType.income,
+            amount: 1000.0,
+            category: 'Local',
+            date: DateTime.now(),
+            syncStatus: domain.SyncStatus.pendingCreate,
+          ),
+        );
 
-      final tx = await (db.select(db.transactions)..limit(1)).getSingle();
+        final tx = await (db.select(db.transactions)..limit(1)).getSingle();
 
-      // 2. Delete it
-      await repository.deleteTransaction(tx.id);
+        // 2. Delete it
+        await repository.deleteTransaction(tx.id);
 
-      // 3. Verify it is GONE
-      final result = await (db.select(
-        db.transactions,
-      )..where((t) => t.id.equals(tx.id))).getSingleOrNull();
-      expect(result, isNull);
-    });
+        // 3. Hidden from every list, waiting for sync to clean it up
+        final result = await (db.select(
+          db.transactions,
+        )..where((t) => t.id.equals(tx.id))).getSingle();
+        expect(result.syncStatus, domain.SyncStatus.pendingDelete);
+        expect(
+          (await repository.getTransactions()).where((t) => t.id == tx.id),
+          isEmpty,
+        );
+      },
+    );
 
     test(
       'Update transaction preserves pendingCreate if remoteId is null',
@@ -393,15 +405,35 @@ void main() {
         expect(progress.paidAmount, 1000000);
         expect(progress.remainingAmount, 1500000);
 
+        // Paying more than the remaining 1.500.000 is rejected locally.
+        await expectLater(
+          qurbanRepository.addPayment(
+            QurbanPayment(
+              participantId: participant.id!,
+              amount: 1600000,
+              paymentDate: DateTime.now(),
+            ),
+          ),
+          throwsA(isA<Exception>()),
+        );
+
         await qurbanRepository.addPayment(
           QurbanPayment(
             participantId: participant.id!,
-            amount: 1600000,
+            amount: 1500000,
             paymentDate: DateTime.now(),
           ),
         );
         progress = (await qurbanRepository.getParticipantProgress()).single;
-        expect(progress.paidAmount, 2600000);
+        expect(progress.paidAmount, 2500000);
+        expect(progress.status, QurbanProgressStatus.paidOff);
+
+        // Overpaid can still arise when the target is lowered afterwards.
+        await qurbanRepository.updateParticipant(
+          participant.copyWith(monthlyAmount: 200000),
+        );
+        progress = (await qurbanRepository.getParticipantProgress()).single;
+        expect(progress.paidAmount, 2500000);
         expect(progress.status, QurbanProgressStatus.overpaid);
       },
     );

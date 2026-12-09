@@ -31,6 +31,8 @@ if [ -f .env ]; then
     # shellcheck disable=SC1091
     SUPABASE_URL="${SUPABASE_URL:-$(. ./.env >/dev/null 2>&1; printf '%s' "$SUPABASE_URL")}"
     SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY:-$(. ./.env >/dev/null 2>&1; printf '%s' "$SUPABASE_ANON_KEY")}"
+    # Optional: repo "owner/name" that hosts update APKs (auto-update feature).
+    UPDATE_REPO="${UPDATE_REPO:-$(. ./.env >/dev/null 2>&1; printf '%s' "$UPDATE_REPO")}"
 fi
 
 if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
@@ -82,7 +84,7 @@ echo "This may take a few minutes..."
 echo "Building optimized APK for Infinix (arm64-v8a)..."
 flutter build apk --split-per-abi --release \
     --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-    --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+    --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \n    --dart-define=UPDATE_REPO="$UPDATE_REPO"
 echo ""
 
 if [ $? -ne 0 ]; then

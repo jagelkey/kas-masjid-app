@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:drift/drift.dart';
 import 'package:injectable/injectable.dart';
+import 'package:intl/intl.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/domain/entities/qurban.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as tx_domain;
@@ -13,6 +14,11 @@ import 'package:uuid/uuid.dart';
 class QurbanRepositoryImpl implements QurbanRepository {
   static const _qurbanCategory = 'Iuran Qurban';
   static const _uuid = Uuid();
+  static final _rupiah = NumberFormat.currency(
+    locale: 'id',
+    symbol: 'Rp ',
+    decimalDigits: 0,
+  );
 
   final AppDatabase _db;
   final AuditLogRepository _auditLogRepository;
@@ -36,6 +42,10 @@ class QurbanRepositoryImpl implements QurbanRepository {
     final controller = StreamController<List<QurbanParticipantProgress>>();
     StreamSubscription? participantSub;
     StreamSubscription? paymentSub;
+    // Packages are not part of the progress rows, but QurbanBloc reloads the
+    // package list on every progress emission. Without watching this table a
+    // package change pulled in by sync never reached the UI.
+    StreamSubscription? packageSub;
     var closed = false;
 
     Future<void> emitProgress() async {
@@ -52,11 +62,17 @@ class QurbanRepositoryImpl implements QurbanRepository {
           .select(_db.qurbanPayments)
           .watch()
           .listen((_) => emitProgress(), onError: controller.addError);
+      packageSub = _db
+          .select(_db.qurbanPackages)
+          .watch()
+          .skip(1) // initial snapshot already covered by the tables above
+          .listen((_) => emitProgress(), onError: controller.addError);
     };
     controller.onCancel = () async {
       closed = true;
       await participantSub?.cancel();
       await paymentSub?.cancel();
+      await packageSub?.cancel();
     };
 
     return controller.stream;
@@ -150,8 +166,29 @@ class QurbanRepositoryImpl implements QurbanRepository {
     return rows.map(_mapPayment).toList();
   }
 
+  /// The server keeps package names unique (case-insensitive) among live
+  /// packages. Checking here turns a silent "Ditolak Server" in Sync Center
+  /// into an immediate form error.
+  Future<void> _ensureUniquePackageName(String name, {int? exceptId}) async {
+    final wanted = name.trim().toLowerCase();
+    final live =
+        await (_db.select(_db.qurbanPackages)..where(
+              (t) => t.syncStatus.isNotValue(
+                tx_domain.SyncStatus.pendingDelete.index,
+              ),
+            ))
+            .get();
+    final clash = live.any(
+      (p) => p.id != exceptId && p.name.trim().toLowerCase() == wanted,
+    );
+    if (clash) {
+      throw Exception('Nama paket "${name.trim()}" sudah dipakai paket lain.');
+    }
+  }
+
   @override
   Future<void> addPackage(QurbanPackage package) async {
+    await _ensureUniquePackageName(package.name);
     final remoteId = package.remoteId ?? _uuid.v4();
     await _db.transaction(() async {
       await _db
@@ -168,6 +205,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'qurban_packages',
+        recordId: remoteId,
         description: 'Paket qurban: ${package.name}',
       );
     });
@@ -179,7 +217,10 @@ class QurbanRepositoryImpl implements QurbanRepository {
     final existing = await (_db.select(
       _db.qurbanPackages,
     )..where((t) => t.id.equals(package.id!))).getSingleOrNull();
-    if (existing == null) return;
+    if (existing == null) {
+      throw Exception('Paket ini sudah dihapus. Perubahan tidak disimpan.');
+    }
+    await _ensureUniquePackageName(package.name, exceptId: package.id);
 
     await _db.transaction(() async {
       await (_db.update(
@@ -196,7 +237,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'qurban_packages',
-        recordId: package.id.toString(),
+        recordId: existing.remoteId ?? 'local:${existing.id}',
         description: 'Update paket qurban: ${package.name}',
       );
     });
@@ -228,7 +269,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'qurban_packages',
-        recordId: id.toString(),
+        recordId: existing.remoteId ?? 'local:$id',
         description: 'Hapus paket qurban: ${existing.name}',
       );
     });
@@ -236,12 +277,13 @@ class QurbanRepositoryImpl implements QurbanRepository {
 
   @override
   Future<void> addParticipant(QurbanParticipant participant) async {
+    final remoteId = participant.remoteId ?? _uuid.v4();
     await _db.transaction(() async {
       await _db
           .into(_db.qurbanParticipants)
           .insert(
             QurbanParticipantsCompanion.insert(
-              remoteId: Value(participant.remoteId ?? _uuid.v4()),
+              remoteId: Value(remoteId),
               name: participant.name.trim(),
               phone: Value(_emptyToNull(participant.phone)),
               address: Value(_emptyToNull(participant.address)),
@@ -255,6 +297,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'qurban_participants',
+        recordId: remoteId,
         description: 'Peserta qurban: ${participant.name}',
       );
     });
@@ -266,7 +309,9 @@ class QurbanRepositoryImpl implements QurbanRepository {
     final existing = await (_db.select(
       _db.qurbanParticipants,
     )..where((t) => t.id.equals(participant.id!))).getSingleOrNull();
-    if (existing == null) return;
+    if (existing == null) {
+      throw Exception('Peserta ini sudah dihapus. Perubahan tidak disimpan.');
+    }
 
     await _db.transaction(() async {
       await (_db.update(
@@ -287,7 +332,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'qurban_participants',
-        recordId: participant.id.toString(),
+        recordId: existing.remoteId ?? 'local:${existing.id}',
         description: 'Update peserta qurban: ${participant.name}',
       );
     });
@@ -331,7 +376,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'qurban_participants',
-        recordId: id.toString(),
+        recordId: existing.remoteId ?? 'local:$id',
         description: 'Hapus peserta qurban: ${existing.name}',
       );
     });
@@ -358,23 +403,31 @@ class QurbanRepositoryImpl implements QurbanRepository {
         payment.paymentDate.day,
       );
       final endOfDay = startOfDay.add(const Duration(days: 1));
-      final existingPayments = await (_db.select(_db.qurbanPayments)
-            ..where((t) => t.participantId.equals(payment.participantId))
-            ..where((t) => t.amount.equals(payment.amount))
-            ..where(
-              (t) => t.paymentDate.isBetweenValues(startOfDay, endOfDay),
-            )
-            ..where(
-              (t) => t.syncStatus.isNotValue(
-                tx_domain.SyncStatus.pendingDelete.index,
-              ),
-            ))
-          .get();
+      final existingPayments =
+          await (_db.select(_db.qurbanPayments)
+                ..where((t) => t.participantId.equals(payment.participantId))
+                ..where((t) => t.amount.equals(payment.amount))
+                // Half-open [startOfDay, startOfNextDay): BETWEEN is inclusive on
+                // both ends, so a payment dated exactly midnight of the NEXT day
+                // (the date picker yields midnight) was treated as a duplicate.
+                ..where(
+                  (t) =>
+                      t.paymentDate.isBiggerOrEqualValue(startOfDay) &
+                      t.paymentDate.isSmallerThanValue(endOfDay),
+                )
+                ..where(
+                  (t) => t.syncStatus.isNotValue(
+                    tx_domain.SyncStatus.pendingDelete.index,
+                  ),
+                ))
+              .get();
       if (existingPayments.isNotEmpty) {
         throw Exception(
           'Pembayaran dengan nominal yang sama untuk tanggal ini sudah ada.',
         );
       }
+
+      await _ensureWithinRemaining(participant, payment.amount);
 
       final paymentRemoteId = payment.remoteId ?? _uuid.v4();
       final transactionRemoteId = _uuid.v4();
@@ -414,7 +467,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'qurban_payments',
-        recordId: payment.participantId.toString(),
+        recordId: paymentRemoteId,
         description: 'Pembayaran qurban: ${payment.amount}',
       );
     });
@@ -431,6 +484,11 @@ class QurbanRepositoryImpl implements QurbanRepository {
       if (existing == null) return;
 
       final participant = await _getParticipantOrThrow(payment.participantId);
+      await _ensureWithinRemaining(
+        participant,
+        payment.amount,
+        excludePaymentId: existing.id,
+      );
       final paymentRemoteId =
           existing.remoteId ?? payment.remoteId ?? _uuid.v4();
       // Recover the link before assuming there isn't one, otherwise editing a
@@ -498,7 +556,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'qurban_payments',
-        recordId: payment.id.toString(),
+        recordId: paymentRemoteId,
         description: 'Update pembayaran qurban: ${payment.amount}',
       );
     });
@@ -517,7 +575,9 @@ class QurbanRepositoryImpl implements QurbanRepository {
       // phantom "deleted" entry.
       if (payment == null) return;
 
-      await _deleteLinkedTransaction(await _resolveLinkedTransactionId(payment));
+      await _deleteLinkedTransaction(
+        await _resolveLinkedTransactionId(payment),
+      );
 
       if (payment.syncStatus == tx_domain.SyncStatus.pendingCreate) {
         await (_db.delete(
@@ -537,7 +597,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'qurban_payments',
-        recordId: id.toString(),
+        recordId: payment.remoteId ?? 'local:$id',
         description: 'Hapus pembayaran qurban',
       );
     });
@@ -585,6 +645,44 @@ class QurbanRepositoryImpl implements QurbanRepository {
           syncStatus: const Value(tx_domain.SyncStatus.pendingDelete),
           updatedAt: Value(DateTime.now()),
         ),
+      );
+    }
+  }
+
+  /// Rejects a payment that would push the participant past their target.
+  /// When editing, [excludePaymentId] is the payment being replaced, so its
+  /// old amount is not counted as already paid.
+  Future<void> _ensureWithinRemaining(
+    QurbanParticipantEntity participant,
+    double amount, {
+    int? excludePaymentId,
+  }) async {
+    final rows =
+        await (_db.select(_db.qurbanPayments)
+              ..where((t) => t.participantId.equals(participant.id))
+              ..where(
+                (t) => t.syncStatus.isNotValue(
+                  tx_domain.SyncStatus.pendingDelete.index,
+                ),
+              ))
+            .get();
+    final paid = rows
+        .where((r) => excludePaymentId == null || r.id != excludePaymentId)
+        .fold<double>(0, (sum, r) => sum + r.amount);
+    final target = participant.monthlyAmount * participant.totalMonths;
+    final remaining = target - paid;
+    // Small tolerance so floating-point noise on decimal amounts doesn't
+    // reject a payment that exactly settles the balance.
+    if (amount > remaining + 0.005) {
+      if (remaining <= 0.005) {
+        throw Exception(
+          'Peserta ${participant.name} sudah lunas; '
+          'pembayaran tambahan tidak dapat dicatat.',
+        );
+      }
+      throw Exception(
+        'Nominal pembayaran melebihi sisa tagihan peserta '
+        '(sisa ${_rupiah.format(remaining)}).',
       );
     }
   }

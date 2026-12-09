@@ -32,6 +32,84 @@ function jsonResponse(body: Record<string, unknown>, status = 200) {
   });
 }
 
+const LAST_ADMIN_MESSAGE =
+  "Tidak bisa menghapus atau menurunkan admin terakhir masjid";
+
+// Errors from supabase-js are not always `instanceof Error` (PostgrestError
+// is a plain object in some versions), so read `.message` structurally.
+function errorMessage(error: unknown): string {
+  if (error && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.length > 0) return message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+// Maps a DB/Auth error to a client-facing status. Business-rule violations
+// raised by triggers (last-admin guard) and duplicate accounts are the
+// caller's problem (409), not a server fault (500).
+function errorStatus(message: string): number {
+  const lower = message.toLowerCase();
+  if (lower.includes("admin terakhir")) return 409;
+  if (
+    lower.includes("already been registered") ||
+    lower.includes("already registered") ||
+    lower.includes("already exists") ||
+    lower.includes("duplicate key")
+  ) {
+    return 409;
+  }
+  return 500;
+}
+
+// Defense in depth for the profiles_prevent_last_admin_removal trigger:
+// refuse up front so we never half-apply an update (auth attributes changed,
+// then the profiles role update rejected by the trigger).
+async function isLastAdmin(
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  userId: string,
+): Promise<boolean> {
+  const { data: target, error: targetError } = await admin
+    .from("profiles")
+    .select("role")
+    .eq("id", userId)
+    .maybeSingle();
+  if (targetError) throw targetError;
+  if ((target?.role ?? "") !== "admin") return false;
+
+  const { count, error: countError } = await admin
+    .from("profiles")
+    .select("id", { count: "exact", head: true })
+    .eq("role", "admin")
+    .neq("id", userId);
+  if (countError) throw countError;
+  return (count ?? 0) === 0;
+}
+
+// Usernames are unique (case-insensitive) in profiles. Checking BEFORE
+// touching auth.users keeps create/update from being half-applied: the auth
+// account changed (or created) while the profiles write fails with 23505.
+async function usernameTaken(
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  username: string | undefined,
+  exceptUserId?: string,
+): Promise<boolean> {
+  const name = (username ?? "").trim();
+  if (!name) return false;
+  // ilike = the index's lower(username) comparison; escape its wildcards so
+  // "a_b" does not match "axb".
+  const pattern = name.replace(/[\\%_]/g, (c) => "\\" + c);
+  let query = admin.from("profiles").select("id").ilike("username", pattern);
+  if (exceptUserId) query = query.neq("id", exceptUserId);
+  const { data, error } = await query.limit(1);
+  if (error) throw error;
+  return (data ?? []).length > 0;
+}
+
+const USERNAME_TAKEN_MESSAGE = "Username sudah dipakai pengguna lain";
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -107,16 +185,36 @@ serve(async (req) => {
         );
       }
 
+      if (await usernameTaken(admin, body.username)) {
+        return jsonResponse({ success: false, error: USERNAME_TAKEN_MESSAGE }, 409);
+      }
+
+      // One-shot permit consumed by handle_new_user(). Auth inserts the
+      // auth.users row BEFORE it writes app_metadata, so the trigger cannot
+      // rely on provisioned_by_admin alone (see 20261210 migration).
+      const permitEmail = body.email.trim().toLowerCase();
+      const { error: permitError } = await admin
+        .from("user_provisioning")
+        .upsert({ email: permitEmail, created_at: new Date().toISOString() });
+      if (permitError) throw permitError;
+
       const { data, error } = await admin.auth.admin.createUser({
         email: body.email,
         password: body.password,
         email_confirm: true,
+        // handle_new_user() rejects every signup once an admin exists unless
+        // the account was provisioned by an admin. app_metadata can only be
+        // set with the service role, so clients cannot forge this flag.
+        app_metadata: { provisioned_by_admin: true },
         user_metadata: {
           full_name: body.full_name,
           username: body.username,
           role,
         },
       });
+      // On success the trigger already consumed the permit; on failure the
+      // transaction rolled back, so remove it ourselves.
+      await admin.from("user_provisioning").delete().eq("email", permitEmail);
       if (error) throw error;
 
       const userId = data.user?.id;
@@ -158,6 +256,14 @@ serve(async (req) => {
             403,
           );
         }
+      }
+
+      if (role !== "admin" && (await isLastAdmin(admin, body.user_id))) {
+        return jsonResponse({ success: false, error: LAST_ADMIN_MESSAGE }, 409);
+      }
+
+      if (await usernameTaken(admin, body.username, body.user_id)) {
+        return jsonResponse({ success: false, error: USERNAME_TAKEN_MESSAGE }, 409);
       }
 
       const attributes: Record<string, unknown> = {
@@ -216,7 +322,17 @@ serve(async (req) => {
         }
       }
 
-      await admin.from("profiles").delete().eq("id", body.user_id);
+      if (await isLastAdmin(admin, body.user_id)) {
+        return jsonResponse({ success: false, error: LAST_ADMIN_MESSAGE }, 409);
+      }
+
+      // Check the profile delete: the last-admin trigger raises here, and
+      // ignoring it went on to delete the auth account anyway.
+      const { error: profileDeleteError } = await admin
+        .from("profiles")
+        .delete()
+        .eq("id", body.user_id);
+      if (profileDeleteError) throw profileDeleteError;
       const { error } = await admin.auth.admin.deleteUser(body.user_id);
       if (error && !error.message.toLowerCase().includes("not found")) {
         throw error;
@@ -227,7 +343,7 @@ serve(async (req) => {
 
     return jsonResponse({ success: false, error: "Unknown action" }, 400);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return jsonResponse({ success: false, error: message }, 500);
+    const message = errorMessage(error);
+    return jsonResponse({ success: false, error: message }, errorStatus(message));
   }
 });
