@@ -290,22 +290,25 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
                   const SizedBox(height: 20),
                   BlocBuilder<SyncCubit, SyncState>(
                     builder: (context, state) {
-                      return FilledButton.icon(
-                        onPressed: state.isSyncing
-                            ? null
-                            : () => context.read<SyncCubit>().forceSync(),
-                        icon: state.isSyncing
-                            ? const SizedBox.square(
-                                dimension: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.sync_rounded),
-                        label: Text(
-                          state.isSyncing
-                              ? 'Menyinkronkan...'
-                              : 'Sinkronisasi Sekarang',
+                      return SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: state.isSyncing
+                              ? null
+                              : () => context.read<SyncCubit>().forceSync(),
+                          icon: state.isSyncing
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.sync_rounded),
+                          label: Text(
+                            state.isSyncing
+                                ? 'Menyinkronkan...'
+                                : 'Sinkronisasi Sekarang',
+                          ),
                         ),
                       );
                     },

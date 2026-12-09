@@ -257,19 +257,22 @@ class _LoginPageState extends State<LoginPage> {
                 if (state is AuthLoading) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                return FilledButton.icon(
-                  onPressed: () {
-                    if (_formKey.currentState!.validate()) {
-                      context.read<AuthBloc>().add(
-                        LoginRequested(
-                          _emailController.text,
-                          _passwordController.text,
-                        ),
-                      );
-                    }
-                  },
-                  icon: const Icon(Icons.login_rounded),
-                  label: const Text('Login'),
+                return SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () {
+                      if (_formKey.currentState!.validate()) {
+                        context.read<AuthBloc>().add(
+                          LoginRequested(
+                            _emailController.text,
+                            _passwordController.text,
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.login_rounded),
+                    label: const Text('Login'),
+                  ),
                 );
               },
             ),

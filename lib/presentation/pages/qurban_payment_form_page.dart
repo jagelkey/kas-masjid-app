@@ -227,11 +227,14 @@ class _QurbanPaymentFormPageState extends State<QurbanPaymentFormPage> {
   }
 
   Future<void> _pickPaymentDate() async {
+    // No future dates: the cash balance ignores future-dated income, so a
+    // payment dated ahead would count for the participant but not the kas.
+    final now = DateTime.now();
     final picked = await showDatePicker(
       context: context,
-      initialDate: _paymentDate,
+      initialDate: _paymentDate.isAfter(now) ? now : _paymentDate,
       firstDate: DateTime(2020),
-      lastDate: DateTime(2035),
+      lastDate: now,
     );
     if (picked != null) {
       setState(() => _paymentDate = picked);

@@ -107,11 +107,7 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.mosque_outlined,
-                  size: 48,
-                  color: Colors.grey[400],
-                ),
+                Icon(Icons.mosque_outlined, size: 48, color: Colors.grey[400]),
                 const SizedBox(height: 16),
                 const Text(
                   'Masjid ini sudah terdaftar dan memiliki admin.',
@@ -125,9 +121,12 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
                   style: TextStyle(color: Colors.grey[600]),
                 ),
                 const SizedBox(height: 24),
-                FilledButton(
-                  onPressed: () => context.go('/login'),
-                  child: const Text('Ke Halaman Login'),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: () => context.go('/login'),
+                    child: const Text('Ke Halaman Login'),
+                  ),
                 ),
               ],
             ),
@@ -308,31 +307,34 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
                     if (state is AuthLoading || _isSavingProfile) {
                       return const Center(child: CircularProgressIndicator());
                     }
-                    return FilledButton(
-                      onPressed: () {
-                        if (_formKey.currentState!.validate()) {
-                          context.read<AuthBloc>().add(
-                            RegisterRequested(
-                              name: _nameController.text,
-                              username: _usernameController.text,
-                              email: _emailController.text,
-                              password: _passwordController.text,
-                              role: UserRole.admin,
-                            ),
-                          );
-                        }
-                      },
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                    return SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: () {
+                          if (_formKey.currentState!.validate()) {
+                            context.read<AuthBloc>().add(
+                              RegisterRequested(
+                                name: _nameController.text,
+                                username: _usernameController.text,
+                                email: _emailController.text,
+                                password: _passwordController.text,
+                                role: UserRole.admin,
+                              ),
+                            );
+                          }
+                        },
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
-                      ),
-                      child: const Text(
-                        'Daftarkan Masjid',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
+                        child: const Text(
+                          'Daftarkan Masjid',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     );
