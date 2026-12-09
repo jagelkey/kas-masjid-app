@@ -83,7 +83,8 @@ class MosqueProfileRepositoryImpl implements MosqueProfileRepository {
         // the push logic (which currently branches on remoteId presence
         // rather than this status) stays correct even if it's ever
         // refactored to branch on syncStatus like the other repositories.
-        final nextStatus = existing.syncStatus == domain_status.SyncStatus.pendingCreate
+        final nextStatus =
+            existing.syncStatus == domain_status.SyncStatus.pendingCreate
             ? domain_status.SyncStatus.pendingCreate
             : domain_status.SyncStatus.pendingUpdate;
         await (_db.update(
@@ -108,7 +109,8 @@ class MosqueProfileRepositoryImpl implements MosqueProfileRepository {
         await _auditLogRepository.logActivity(
           action: 'UPDATE',
           targetTable: 'mosque_profiles',
-          recordId: existing.id.toString(),
+          // Server id (same on every device), not the local SQLite id.
+          recordId: existing.remoteId ?? 'local:${existing.id}',
           description: 'Updated Profile: ${profile.name}',
         );
       } else {

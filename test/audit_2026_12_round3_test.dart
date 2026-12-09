@@ -4,7 +4,10 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/remote/sync_service.dart';
+import 'package:masjid_app/data/repositories/qurban_repository_impl.dart';
+import 'package:masjid_app/data/repositories/transaction_repository_impl.dart';
 import 'package:masjid_app/data/repositories/user_repository_impl.dart';
+import 'package:masjid_app/domain/entities/qurban.dart';
 import 'package:masjid_app/domain/entities/activity.dart';
 import 'package:masjid_app/domain/entities/audit_log.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as domain;
@@ -21,6 +24,20 @@ class _NoopAudit implements AuditLogRepository {
     String? recordId,
     String? description,
   }) async {}
+
+  @override
+  Stream<List<AuditLog>> watchLogs() => Stream.value([]);
+}
+
+class _RecordingAudit implements AuditLogRepository {
+  final recordIds = <String?>[];
+  @override
+  Future<void> logActivity({
+    required String action,
+    String? targetTable,
+    String? recordId,
+    String? description,
+  }) async => recordIds.add(recordId);
 
   @override
   Stream<List<AuditLog>> watchLogs() => Stream.value([]);
@@ -145,5 +162,92 @@ void main() {
       await sub.cancel();
       service.dispose();
     });
+  });
+
+  group('audit log record ids', () {
+    late AppDatabase db;
+    setUp(() => db = AppDatabase(NativeDatabase.memory()));
+    tearDown(() => db.close());
+
+    test('use the row server id, the same on every device', () async {
+      final audit = _RecordingAudit();
+      final repo = TransactionRepositoryImpl(db, audit);
+      await repo.addTransaction(
+        domain.Transaction(
+          type: domain.TransactionType.income,
+          amount: 5000,
+          category: 'Infaq',
+          date: DateTime(2026, 12, 10),
+        ),
+      );
+      final row = await db.select(db.transactions).getSingle();
+      expect(row.remoteId, isNotNull);
+      await repo.updateTransaction(
+        domain.Transaction(
+          id: row.id,
+          type: domain.TransactionType.income,
+          amount: 7000,
+          category: 'Infaq',
+          date: DateTime(2026, 12, 10),
+        ),
+      );
+      await repo.deleteTransaction(row.id);
+      expect(audit.recordIds, [row.remoteId, row.remoteId, row.remoteId]);
+    });
+  });
+
+  group('qurban package names', () {
+    late AppDatabase db;
+    late QurbanRepositoryImpl repo;
+    setUp(() {
+      db = AppDatabase(NativeDatabase.memory());
+      repo = QurbanRepositoryImpl(db, _NoopAudit());
+    });
+    tearDown(() => db.close());
+
+    test('duplicate live names are refused on the device', () async {
+      await repo.addPackage(
+        const QurbanPackage(name: 'Paket Sapi', monthlyAmount: 300000),
+      );
+      await expectLater(
+        repo.addPackage(
+          const QurbanPackage(name: '  paket SAPI ', monthlyAmount: 1),
+        ),
+        throwsA(isA<Exception>()),
+      );
+    });
+
+    test(
+      'a deleted package frees its name; renaming onto another fails',
+      () async {
+        await repo.addPackage(
+          const QurbanPackage(name: 'Paket A', monthlyAmount: 100000),
+        );
+        await repo.addPackage(
+          const QurbanPackage(name: 'Paket B', monthlyAmount: 100000),
+        );
+        final rows = await (db.select(
+          db.qurbanPackages,
+        )..where((t) => t.name.isIn(['Paket A', 'Paket B']))).get();
+        final a = rows.firstWhere((r) => r.name == 'Paket A');
+        final b = rows.firstWhere((r) => r.name == 'Paket B');
+
+        await expectLater(
+          repo.updatePackage(
+            QurbanPackage(id: b.id, name: 'Paket A', monthlyAmount: 100000),
+          ),
+          throwsA(isA<Exception>()),
+        );
+        // Keeping its own name is fine.
+        await repo.updatePackage(
+          QurbanPackage(id: b.id, name: 'Paket B', monthlyAmount: 120000),
+        );
+
+        await repo.deletePackage(a.id);
+        await repo.addPackage(
+          const QurbanPackage(name: 'Paket A', monthlyAmount: 100000),
+        );
+      },
+    );
   });
 }

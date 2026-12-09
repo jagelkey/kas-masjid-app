@@ -166,8 +166,29 @@ class QurbanRepositoryImpl implements QurbanRepository {
     return rows.map(_mapPayment).toList();
   }
 
+  /// The server keeps package names unique (case-insensitive) among live
+  /// packages. Checking here turns a silent "Ditolak Server" in Sync Center
+  /// into an immediate form error.
+  Future<void> _ensureUniquePackageName(String name, {int? exceptId}) async {
+    final wanted = name.trim().toLowerCase();
+    final live =
+        await (_db.select(_db.qurbanPackages)..where(
+              (t) => t.syncStatus.isNotValue(
+                tx_domain.SyncStatus.pendingDelete.index,
+              ),
+            ))
+            .get();
+    final clash = live.any(
+      (p) => p.id != exceptId && p.name.trim().toLowerCase() == wanted,
+    );
+    if (clash) {
+      throw Exception('Nama paket "${name.trim()}" sudah dipakai paket lain.');
+    }
+  }
+
   @override
   Future<void> addPackage(QurbanPackage package) async {
+    await _ensureUniquePackageName(package.name);
     final remoteId = package.remoteId ?? _uuid.v4();
     await _db.transaction(() async {
       await _db
@@ -184,6 +205,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'qurban_packages',
+        recordId: remoteId,
         description: 'Paket qurban: ${package.name}',
       );
     });
@@ -195,7 +217,10 @@ class QurbanRepositoryImpl implements QurbanRepository {
     final existing = await (_db.select(
       _db.qurbanPackages,
     )..where((t) => t.id.equals(package.id!))).getSingleOrNull();
-    if (existing == null) return;
+    if (existing == null) {
+      throw Exception('Paket ini sudah dihapus. Perubahan tidak disimpan.');
+    }
+    await _ensureUniquePackageName(package.name, exceptId: package.id);
 
     await _db.transaction(() async {
       await (_db.update(
@@ -212,7 +237,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'qurban_packages',
-        recordId: package.id.toString(),
+        recordId: existing.remoteId ?? 'local:${existing.id}',
         description: 'Update paket qurban: ${package.name}',
       );
     });
@@ -244,7 +269,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'qurban_packages',
-        recordId: id.toString(),
+        recordId: existing.remoteId ?? 'local:$id',
         description: 'Hapus paket qurban: ${existing.name}',
       );
     });
@@ -252,12 +277,13 @@ class QurbanRepositoryImpl implements QurbanRepository {
 
   @override
   Future<void> addParticipant(QurbanParticipant participant) async {
+    final remoteId = participant.remoteId ?? _uuid.v4();
     await _db.transaction(() async {
       await _db
           .into(_db.qurbanParticipants)
           .insert(
             QurbanParticipantsCompanion.insert(
-              remoteId: Value(participant.remoteId ?? _uuid.v4()),
+              remoteId: Value(remoteId),
               name: participant.name.trim(),
               phone: Value(_emptyToNull(participant.phone)),
               address: Value(_emptyToNull(participant.address)),
@@ -271,6 +297,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'qurban_participants',
+        recordId: remoteId,
         description: 'Peserta qurban: ${participant.name}',
       );
     });
@@ -282,7 +309,9 @@ class QurbanRepositoryImpl implements QurbanRepository {
     final existing = await (_db.select(
       _db.qurbanParticipants,
     )..where((t) => t.id.equals(participant.id!))).getSingleOrNull();
-    if (existing == null) return;
+    if (existing == null) {
+      throw Exception('Peserta ini sudah dihapus. Perubahan tidak disimpan.');
+    }
 
     await _db.transaction(() async {
       await (_db.update(
@@ -303,7 +332,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'qurban_participants',
-        recordId: participant.id.toString(),
+        recordId: existing.remoteId ?? 'local:${existing.id}',
         description: 'Update peserta qurban: ${participant.name}',
       );
     });
@@ -347,7 +376,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'qurban_participants',
-        recordId: id.toString(),
+        recordId: existing.remoteId ?? 'local:$id',
         description: 'Hapus peserta qurban: ${existing.name}',
       );
     });
@@ -374,23 +403,24 @@ class QurbanRepositoryImpl implements QurbanRepository {
         payment.paymentDate.day,
       );
       final endOfDay = startOfDay.add(const Duration(days: 1));
-      final existingPayments = await (_db.select(_db.qurbanPayments)
-            ..where((t) => t.participantId.equals(payment.participantId))
-            ..where((t) => t.amount.equals(payment.amount))
-            // Half-open [startOfDay, startOfNextDay): BETWEEN is inclusive on
-            // both ends, so a payment dated exactly midnight of the NEXT day
-            // (the date picker yields midnight) was treated as a duplicate.
-            ..where(
-              (t) =>
-                  t.paymentDate.isBiggerOrEqualValue(startOfDay) &
-                  t.paymentDate.isSmallerThanValue(endOfDay),
-            )
-            ..where(
-              (t) => t.syncStatus.isNotValue(
-                tx_domain.SyncStatus.pendingDelete.index,
-              ),
-            ))
-          .get();
+      final existingPayments =
+          await (_db.select(_db.qurbanPayments)
+                ..where((t) => t.participantId.equals(payment.participantId))
+                ..where((t) => t.amount.equals(payment.amount))
+                // Half-open [startOfDay, startOfNextDay): BETWEEN is inclusive on
+                // both ends, so a payment dated exactly midnight of the NEXT day
+                // (the date picker yields midnight) was treated as a duplicate.
+                ..where(
+                  (t) =>
+                      t.paymentDate.isBiggerOrEqualValue(startOfDay) &
+                      t.paymentDate.isSmallerThanValue(endOfDay),
+                )
+                ..where(
+                  (t) => t.syncStatus.isNotValue(
+                    tx_domain.SyncStatus.pendingDelete.index,
+                  ),
+                ))
+              .get();
       if (existingPayments.isNotEmpty) {
         throw Exception(
           'Pembayaran dengan nominal yang sama untuk tanggal ini sudah ada.',
@@ -437,7 +467,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'qurban_payments',
-        recordId: payment.participantId.toString(),
+        recordId: paymentRemoteId,
         description: 'Pembayaran qurban: ${payment.amount}',
       );
     });
@@ -526,7 +556,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'qurban_payments',
-        recordId: payment.id.toString(),
+        recordId: paymentRemoteId,
         description: 'Update pembayaran qurban: ${payment.amount}',
       );
     });
@@ -545,7 +575,9 @@ class QurbanRepositoryImpl implements QurbanRepository {
       // phantom "deleted" entry.
       if (payment == null) return;
 
-      await _deleteLinkedTransaction(await _resolveLinkedTransactionId(payment));
+      await _deleteLinkedTransaction(
+        await _resolveLinkedTransactionId(payment),
+      );
 
       if (payment.syncStatus == tx_domain.SyncStatus.pendingCreate) {
         await (_db.delete(
@@ -565,7 +597,7 @@ class QurbanRepositoryImpl implements QurbanRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'qurban_payments',
-        recordId: id.toString(),
+        recordId: payment.remoteId ?? 'local:$id',
         description: 'Hapus pembayaran qurban',
       );
     });

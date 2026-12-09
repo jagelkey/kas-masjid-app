@@ -438,9 +438,7 @@ class QurbanBloc extends Bloc<QurbanEvent, QurbanState> {
     // emitted fresher progress while the operation was running.
     try {
       await operation();
-      final packages = refreshPackages
-          ? await _repository.getPackages()
-          : null;
+      final packages = refreshPackages ? await _repository.getPackages() : null;
       final previous = state;
       final base = previous is QurbanLoaded ? previous : const QurbanLoaded();
       emit(
@@ -454,7 +452,8 @@ class QurbanBloc extends Bloc<QurbanEvent, QurbanState> {
     } catch (e) {
       final previous = state;
       final base = previous is QurbanLoaded ? previous : const QurbanLoaded();
-      emit(QurbanOperationFailure(base, '$failurePrefix: $e'));
+      final message = e.toString().replaceFirst('Exception: ', '');
+      emit(QurbanOperationFailure(base, '$failurePrefix: $message'));
       if (previous is! QurbanLoaded) emit(previous);
     }
   }

@@ -63,6 +63,7 @@ class UserRepositoryImpl implements UserRepository {
       await _auditLogRepository.logActivity(
         action: 'CREATE',
         targetTable: 'users',
+        recordId: user.remoteId,
         description: 'User: ${user.fullName} (${user.role})',
       );
     });
@@ -121,7 +122,9 @@ class UserRepositoryImpl implements UserRepository {
       await _auditLogRepository.logActivity(
         action: 'UPDATE',
         targetTable: 'users',
-        recordId: user.id.toString(),
+        // Server (auth) id, the same on every device; see
+        // TransactionRepositoryImpl for the record-id convention.
+        recordId: user.remoteId ?? existing.remoteId ?? 'local:${user.id}',
         description: 'Updated User: ${user.fullName}',
       );
     });
@@ -177,7 +180,7 @@ class UserRepositoryImpl implements UserRepository {
       await _auditLogRepository.logActivity(
         action: 'DELETE',
         targetTable: 'users',
-        recordId: id.toString(),
+        recordId: user.remoteId ?? 'local:$id',
         description: 'Deleted User: ${user.fullName}',
       );
     });

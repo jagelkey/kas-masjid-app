@@ -136,29 +136,41 @@ void main() {
       expect(deletedTx.syncStatus, domain.SyncStatus.pendingDelete);
     });
 
-    test('Delete transaction removes record if NOT synced', () async {
-      // 1. Add a local-only transaction
-      await repository.addTransaction(
-        domain.Transaction(
-          type: domain.TransactionType.income,
-          amount: 1000.0,
-          category: 'Local',
-          date: DateTime.now(),
-          syncStatus: domain.SyncStatus.pendingCreate,
-        ),
-      );
+    // Every transaction now gets its server id at creation (so audit logs
+    // can reference it), so a never-synced delete is queued like any other:
+    // removing the row outright while an auto-sync might be uploading it
+    // could leave an orphan income on the server. Sync's soft-delete treats
+    // "never reached the server" as done and drops the row.
+    test(
+      'Delete of a never-synced transaction hides it and queues the delete',
+      () async {
+        // 1. Add a local-only transaction
+        await repository.addTransaction(
+          domain.Transaction(
+            type: domain.TransactionType.income,
+            amount: 1000.0,
+            category: 'Local',
+            date: DateTime.now(),
+            syncStatus: domain.SyncStatus.pendingCreate,
+          ),
+        );
 
-      final tx = await (db.select(db.transactions)..limit(1)).getSingle();
+        final tx = await (db.select(db.transactions)..limit(1)).getSingle();
 
-      // 2. Delete it
-      await repository.deleteTransaction(tx.id);
+        // 2. Delete it
+        await repository.deleteTransaction(tx.id);
 
-      // 3. Verify it is GONE
-      final result = await (db.select(
-        db.transactions,
-      )..where((t) => t.id.equals(tx.id))).getSingleOrNull();
-      expect(result, isNull);
-    });
+        // 3. Hidden from every list, waiting for sync to clean it up
+        final result = await (db.select(
+          db.transactions,
+        )..where((t) => t.id.equals(tx.id))).getSingle();
+        expect(result.syncStatus, domain.SyncStatus.pendingDelete);
+        expect(
+          (await repository.getTransactions()).where((t) => t.id == tx.id),
+          isEmpty,
+        );
+      },
+    );
 
     test(
       'Update transaction preserves pendingCreate if remoteId is null',
