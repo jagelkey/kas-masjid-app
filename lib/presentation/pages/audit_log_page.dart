@@ -19,6 +19,12 @@ class _AuditLogPageState extends State<AuditLogPage> {
   // unbounded on a long-lived mosque install.
   static const _displayCap = 300;
 
+  // Created ONCE: building it inside build() resubscribed on every keystroke,
+  // filter tap and AuthBloc rebuild, flashing a spinner and re-running the
+  // whole audit-log query each time.
+  late final Stream<List<AuditLog>> _logs = GetIt.I<AuditLogRepository>()
+      .watchLogs();
+
   final _searchController = TextEditingController();
   String _query = '';
   String? _action; // null = all actions
@@ -95,7 +101,7 @@ class _AuditLogPageState extends State<AuditLogPage> {
               ),
               Expanded(
                 child: StreamBuilder<List<AuditLog>>(
-                  stream: GetIt.I<AuditLogRepository>().watchLogs(),
+                  stream: _logs,
                   builder: (context, snapshot) {
                     if (snapshot.connectionState == ConnectionState.waiting) {
                       return const Center(child: CircularProgressIndicator());

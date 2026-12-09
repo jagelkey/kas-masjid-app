@@ -54,13 +54,13 @@ class TransactionRepositoryImpl implements TransactionRepository {
 
   @override
   Future<List<domain.Transaction>> getTransactions() async {
-    final rows = await (_db.select(_db.transactions)
-          ..where(
-            (t) => t.syncStatus.isNotValue(
-              domain.SyncStatus.pendingDelete.index,
-            ),
-          ))
-        .get();
+    final rows =
+        await (_db.select(_db.transactions)..where(
+              (t) => t.syncStatus.isNotValue(
+                domain.SyncStatus.pendingDelete.index,
+              ),
+            ))
+            .get();
     return rows.map((row) => _mapToDomain(row)).toList();
   }
 
@@ -106,7 +106,15 @@ class TransactionRepositoryImpl implements TransactionRepository {
       _db.transactions,
     )..where((t) => t.id.equals(transaction.id!))).getSingleOrNull();
 
-    if (existing == null) return;
+    if (existing == null) {
+      // Deleted meanwhile (e.g. pulled from another device while the edit
+      // form was open). Returning silently reported "berhasil" for an edit
+      // that was never stored.
+      throw Exception(
+        'Transaksi ini sudah dihapus (mungkin dari perangkat lain). '
+        'Perubahan tidak disimpan.',
+      );
+    }
     if (existing.source == domain.TransactionSource.qurban) {
       throw Exception(
         'Transaksi iuran qurban hanya bisa diedit dari menu Qurban',

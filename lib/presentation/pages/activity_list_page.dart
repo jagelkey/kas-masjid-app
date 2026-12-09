@@ -39,6 +39,23 @@ class _ActivityListPageState extends State<ActivityListPage> {
 
   @override
   Widget build(BuildContext context) {
+    // A failed delete used to be silent: the row just stayed in the list.
+    return BlocListener<ActivityBloc, ActivityState>(
+      listenWhen: (_, state) =>
+          state is ActivityOperationFailure &&
+          state.operationMessage.startsWith('Gagal menghapus'),
+      listener: (context, state) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text((state as ActivityOperationFailure).operationMessage),
+          ),
+        );
+      },
+      child: _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Jadwal Kegiatan')),
       body: Column(
@@ -289,7 +306,9 @@ class _ActivityListPageState extends State<ActivityListPage> {
           ),
           TextButton(
             onPressed: () {
-              context.read<ActivityBloc>().add(DeleteActivityEvent(activity.id!));
+              context.read<ActivityBloc>().add(
+                DeleteActivityEvent(activity.id!),
+              );
               Navigator.pop(ctx);
             },
             child: const Text('Hapus', style: TextStyle(color: Colors.red)),

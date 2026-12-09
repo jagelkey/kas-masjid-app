@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc/bloc.dart';
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:equatable/equatable.dart';
@@ -155,6 +157,13 @@ class TransactionError extends TransactionState {
 class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
   final TransactionRepository _repository;
 
+  /// Latest DB snapshot, so the "this month" totals can be recomputed when
+  /// the calendar month changes without waiting for the next DB write.
+  List<Transaction>? _lastTransactions;
+  DateTime _computedFor = DateTime.now();
+  Timer? _monthTimer;
+  AppLifecycleListener? _lifecycle;
+
   TransactionBloc(this._repository) : super(TransactionInitial()) {
     on<LoadTransactions>(_onLoadTransactions, transformer: restartable());
     // restartable(): if the DB stream emits again before the previous
@@ -168,6 +177,41 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
     on<UpdateTransactionEvent>(_onUpdateTransaction, transformer: droppable());
     on<DeleteTransactionEvent>(_onDeleteTransaction, transformer: droppable());
     on<ApplyFilterEvent>(_onApplyFilter);
+    _scheduleMonthRollover();
+    try {
+      _lifecycle = AppLifecycleListener(onResume: _refreshIfMonthChanged);
+    } catch (_) {
+      // No WidgetsBinding (plain unit tests).
+    }
+  }
+
+  void _refreshIfMonthChanged() {
+    final now = DateTime.now();
+    final last = _lastTransactions;
+    if (isClosed || last == null) return;
+    if (now.year == _computedFor.year && now.month == _computedFor.month) {
+      return;
+    }
+    add(TransactionsUpdated(last));
+  }
+
+  /// Fires at the next local month start; a phone left open on the
+  /// dashboard otherwise kept showing last month's income/expense.
+  void _scheduleMonthRollover() {
+    _monthTimer?.cancel();
+    final now = DateTime.now();
+    final next = DateTime(now.year, now.month + 1, 1, 0, 0, 1);
+    _monthTimer = Timer(next.difference(now), () {
+      _refreshIfMonthChanged();
+      _scheduleMonthRollover();
+    });
+  }
+
+  @override
+  Future<void> close() {
+    _monthTimer?.cancel();
+    _lifecycle?.dispose();
+    return super.close();
   }
 
   Future<void> _onLoadTransactions(
@@ -193,6 +237,8 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
     TransactionsUpdated event,
     Emitter<TransactionState> emit,
   ) async {
+    _lastTransactions = event.transactions;
+    _computedFor = DateTime.now();
     try {
       final totalBalance = await _repository.getTotalBalance();
       final income = await _repository.getIncomeThisMonth();

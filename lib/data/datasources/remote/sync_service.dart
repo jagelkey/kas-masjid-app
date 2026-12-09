@@ -209,6 +209,18 @@ class SyncService {
   late final AdminUserService _adminUserService;
   StreamSubscription? _connectivitySubscription;
   StreamSubscription? _authSubscription;
+  StreamSubscription<int>? _pendingSubscription;
+  Timer? _autoSyncTimer;
+
+  /// A sync was asked for (or new local edits appeared) while one was
+  /// running: run once more when it ends instead of dropping the request.
+  bool _resyncRequested = false;
+  int _lastPendingCount = 0;
+
+  /// Delay between a local write and the automatic push, so a burst of edits
+  /// (a form save writes the row + its audit log) goes up in one sync.
+  @visibleForTesting
+  static Duration autoSyncDebounce = const Duration(seconds: 3);
 
   bool _isSyncing = false;
   final StreamController<bool> _isSyncingController =
@@ -236,6 +248,7 @@ class SyncService {
             syncData();
           }
         });
+        _initAutoSync();
       }
     } catch (_) {
       _supabase = null;
@@ -257,7 +270,74 @@ class SyncService {
     });
   }
 
+  /// Push local edits shortly after they are saved. Previously a transaction
+  /// recorded while online stayed on this phone until the app restarted,
+  /// connectivity changed or someone tapped "sync": other devices never saw
+  /// it, and a lost phone lost it.
+  ///
+  /// Triggers only when the number of pending rows GROWS. Sync's own writes
+  /// (pulls insert synced rows, pushes mark rows synced) never grow it, so
+  /// this cannot loop.
+  void _initAutoSync() {
+    _pendingSubscription = watchPendingCount().listen((count) {
+      final grew = count > _lastPendingCount;
+      _lastPendingCount = count;
+      if (!grew) return;
+      if (_isSyncing) {
+        _resyncRequested = true;
+      } else {
+        _scheduleAutoSync();
+      }
+    }, onError: (Object e) => debugPrint('Pending-count watch failed: $e'));
+  }
+
+  void _scheduleAutoSync([Duration? delay]) {
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = Timer(delay ?? autoSyncDebounce, () async {
+      _autoSyncTimer = null;
+      // Offline: the connectivity listener syncs once the network is back.
+      // Trying now would only raise a "Sinkronisasi gagal" toast per edit.
+      try {
+        final net = await Connectivity().checkConnectivity();
+        if (net.every((r) => r == ConnectivityResult.none)) return;
+      } catch (_) {}
+      syncData();
+    });
+  }
+
+  /// Rows waiting to be pushed (excluding ones the server permanently
+  /// rejected at their current revision), across every synced table.
+  Stream<int> watchPendingCount() {
+    final synced = domain.SyncStatus.synced.index;
+    String tracked(String table) =>
+        '(SELECT COUNT(*) FROM $table WHERE sync_status <> $synced '
+        'AND $_notRejectedSql)';
+    String plain(String table) =>
+        '(SELECT COUNT(*) FROM $table WHERE sync_status <> $synced)';
+    final sql =
+        'SELECT ${[tracked('transactions'), tracked('qurban_packages'), tracked('qurban_participants'), tracked('qurban_payments'), tracked('activities'), tracked('mosque_profiles'), plain('users'), plain('audit_logs')].join(' + ')} AS c';
+    return _db
+        .customSelect(
+          sql,
+          readsFrom: {
+            _db.transactions,
+            _db.qurbanPackages,
+            _db.qurbanParticipants,
+            _db.qurbanPayments,
+            _db.activities,
+            _db.mosqueProfiles,
+            _db.users,
+            _db.auditLogs,
+          },
+        )
+        .watchSingle()
+        .map((row) => row.read<int>('c'))
+        .distinct();
+  }
+
   void dispose() {
+    _pendingSubscription?.cancel();
+    _autoSyncTimer?.cancel();
     _connectivitySubscription?.cancel();
     _authSubscription?.cancel();
     _isSyncingController.close();
@@ -398,8 +478,12 @@ class SyncService {
     if (e is SyncRejectedException) return true;
     if (e is PostgrestException) {
       final code = e.code ?? '';
-      return code == '42501' ||
-          code == 'PGRST116' ||
+      // 42501 without a live session is the anon role after a logout or a
+      // revoked refresh mid-sync -- not a verdict on the row itself.
+      if (code == '42501') return _supabase?.auth.currentSession != null;
+      // 23503 = parent row not on the server (yet): retry once it syncs.
+      if (code == '23503') return false;
+      return code == 'PGRST116' ||
           code.startsWith('23') ||
           code.startsWith('22');
     }
@@ -524,8 +608,13 @@ class SyncService {
 
   Future<SyncResult> syncData() async {
     if (_isSyncing) {
+      // A login/reconnect/edit during a running sync: run again afterwards
+      // so its changes are not left waiting for the next manual sync.
+      _resyncRequested = true;
       return SyncResult.failure(['Sync already in progress']);
     }
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = null;
 
     // Check if Supabase is initialized properly
     if (!Env.hasValidConfig) {
@@ -591,6 +680,11 @@ class SyncService {
     } finally {
       _isSyncing = false;
       _isSyncingController.add(false);
+    }
+
+    if (_resyncRequested) {
+      _resyncRequested = false;
+      _scheduleAutoSync();
     }
 
     final result = allErrors.isEmpty
@@ -1466,7 +1560,10 @@ class SyncService {
         final participant = await (_db.select(
           _db.qurbanParticipants,
         )..where((t) => t.id.equals(payment.participantId))).getSingleOrNull();
-        if (participant?.remoteId == null) {
+        // remoteId is assigned at creation, so it says nothing about whether
+        // the parent row reached the server: pendingCreate does.
+        if (participant?.remoteId == null ||
+            participant!.syncStatus == domain.SyncStatus.pendingCreate) {
           throw Exception(
             'Peserta "${participant?.name ?? 'ID ${payment.participantId}'}" '
             'belum tersinkron. Tunggu sync selesai atau hubungkan ke internet.',
@@ -1480,7 +1577,8 @@ class SyncService {
                     ..where((t) => t.id.equals(payment.transactionId!)))
                   .getSingleOrNull();
         }
-        if (transaction?.remoteId == null) {
+        if (transaction?.remoteId == null ||
+            transaction!.syncStatus == domain.SyncStatus.pendingCreate) {
           throw Exception(
             'Transaksi kas qurban untuk pembayaran ini belum tersinkron. '
             'Tunggu sync transaksi selesai.',
@@ -1496,8 +1594,8 @@ class SyncService {
 
         final data = {
           'id': remoteId,
-          'participant_id': participant!.remoteId,
-          'transaction_id': transaction!.remoteId,
+          'participant_id': participant.remoteId,
+          'transaction_id': transaction.remoteId,
           'amount': payment.amount,
           'payment_date': _utcIso(payment.paymentDate),
           'note': payment.note,

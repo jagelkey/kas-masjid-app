@@ -536,10 +536,8 @@ INSERT INTO public.qurban_packages (id, name, monthly_amount, is_active)
 VALUES
   ('00000000-0000-4000-8000-000000250000', 'Paket Qurban 250K', 250000, true),
   ('00000000-0000-4000-8000-000000275000', 'Paket Qurban 275K', 275000, true)
-ON CONFLICT (id) DO UPDATE SET
-  name = excluded.name,
-  monthly_amount = excluded.monthly_amount,
-  is_active = excluded.is_active;
+-- DO NOTHING: re-running setup must not overwrite packages the mosque edited.
+ON CONFLICT (id) DO NOTHING;
 
 -- 8. Amount/duration sanity CHECK constraints -- previously only enforced
 -- in the Flutter UI, so any other writer (bulk import, a direct API call,

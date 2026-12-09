@@ -60,18 +60,25 @@ class ActivityLoaded extends ActivityState {
   List<Object?> get props => [activities];
 }
 
+/// Monotonic id so two identical results in a row are still distinct states
+/// (Equatable would otherwise swallow the second one and leave the form's
+/// save button spinning forever).
+int _activityOperationSeq = 0;
+
 class ActivityOperationFailure extends ActivityLoaded {
   final String operationMessage;
-  const ActivityOperationFailure(super.activities, this.operationMessage);
+  final int operationId = ++_activityOperationSeq;
+  ActivityOperationFailure(super.activities, this.operationMessage);
   @override
-  List<Object?> get props => [activities, operationMessage];
+  List<Object?> get props => [activities, operationMessage, operationId];
 }
 
 class ActivityOperationSuccess extends ActivityLoaded {
   final String operationMessage;
-  const ActivityOperationSuccess(super.activities, this.operationMessage);
+  final int operationId = ++_activityOperationSeq;
+  ActivityOperationSuccess(super.activities, this.operationMessage);
   @override
-  List<Object?> get props => [activities, operationMessage];
+  List<Object?> get props => [activities, operationMessage, operationId];
 }
 
 class ActivityError extends ActivityState {
@@ -88,9 +95,10 @@ class ActivityBloc extends Bloc<ActivityEvent, ActivityState> {
 
   ActivityBloc(this._repository) : super(ActivityInitial()) {
     on<LoadActivities>(_onLoadActivities, transformer: restartable());
-    on<AddActivityEvent>(_onAddActivity);
-    on<UpdateActivityEvent>(_onUpdateActivity);
-    on<DeleteActivityEvent>(_onDeleteActivity);
+    // droppable(): a double-tap must not create two activities.
+    on<AddActivityEvent>(_onAddActivity, transformer: droppable());
+    on<UpdateActivityEvent>(_onUpdateActivity, transformer: droppable());
+    on<DeleteActivityEvent>(_onDeleteActivity, transformer: droppable());
   }
 
   Future<void> _onLoadActivities(
@@ -109,84 +117,52 @@ class ActivityBloc extends Bloc<ActivityEvent, ActivityState> {
   Future<void> _onAddActivity(
     AddActivityEvent event,
     Emitter<ActivityState> emit,
-  ) async {
-    try {
-      await _repository.addActivity(event.activity);
-      if (state is ActivityLoaded) {
-        emit(
-          ActivityOperationSuccess(
-            (state as ActivityLoaded).activities,
-            'Kegiatan berhasil ditambahkan',
-          ),
-        );
-      }
-    } catch (e) {
-      if (state is ActivityLoaded) {
-        emit(
-          ActivityOperationFailure(
-            (state as ActivityLoaded).activities,
-            'Gagal menambah kegiatan: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(ActivityError('Gagal menambah kegiatan: ${e.toString()}'));
-      }
-    }
-  }
+  ) => _runOperation(
+    emit,
+    () => _repository.addActivity(event.activity),
+    'Kegiatan berhasil ditambahkan',
+    'Gagal menambah kegiatan',
+  );
 
   Future<void> _onUpdateActivity(
     UpdateActivityEvent event,
     Emitter<ActivityState> emit,
-  ) async {
-    try {
-      await _repository.updateActivity(event.activity);
-      if (state is ActivityLoaded) {
-        emit(
-          ActivityOperationSuccess(
-            (state as ActivityLoaded).activities,
-            'Kegiatan berhasil diupdate',
-          ),
-        );
-      }
-    } catch (e) {
-      if (state is ActivityLoaded) {
-        emit(
-          ActivityOperationFailure(
-            (state as ActivityLoaded).activities,
-            'Gagal mengupdate kegiatan: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(ActivityError('Gagal mengupdate kegiatan: ${e.toString()}'));
-      }
-    }
-  }
+  ) => _runOperation(
+    emit,
+    () => _repository.updateActivity(event.activity),
+    'Kegiatan berhasil diupdate',
+    'Gagal mengupdate kegiatan',
+  );
 
   Future<void> _onDeleteActivity(
     DeleteActivityEvent event,
     Emitter<ActivityState> emit,
+  ) => _runOperation(
+    emit,
+    () => _repository.deleteActivity(event.id),
+    'Kegiatan berhasil dihapus',
+    'Gagal menghapus kegiatan',
+  );
+
+  /// Always emits a result -- also when the list is in [ActivityError] --
+  /// so a form waiting for it never spins forever.
+  Future<void> _runOperation(
+    Emitter<ActivityState> emit,
+    Future<void> Function() operation,
+    String successMessage,
+    String failurePrefix,
   ) async {
+    List<Activity> current() {
+      final s = state;
+      return s is ActivityLoaded ? s.activities : const [];
+    }
+
     try {
-      await _repository.deleteActivity(event.id);
-      if (state is ActivityLoaded) {
-        emit(
-          ActivityOperationSuccess(
-            (state as ActivityLoaded).activities,
-            'Kegiatan berhasil dihapus',
-          ),
-        );
-      }
+      await operation();
+      emit(ActivityOperationSuccess(current(), successMessage));
     } catch (e) {
-      if (state is ActivityLoaded) {
-        emit(
-          ActivityOperationFailure(
-            (state as ActivityLoaded).activities,
-            'Gagal menghapus kegiatan: ${e.toString()}',
-          ),
-        );
-      } else {
-        emit(ActivityError('Gagal menghapus kegiatan: ${e.toString()}'));
-      }
+      final message = e.toString().replaceFirst('Exception: ', '');
+      emit(ActivityOperationFailure(current(), '$failurePrefix: $message'));
     }
   }
 }

@@ -40,11 +40,15 @@ class ProfileLoaded extends ProfileState {
   List<Object?> get props => [profile, isSaving];
 }
 
+int _profileOperationSeq = 0;
+
 class ProfileOperationFailure extends ProfileLoaded {
   final String operationMessage;
-  const ProfileOperationFailure(super.profile, this.operationMessage);
+  // Distinct per failure so two identical failures in a row both surface.
+  final int operationId = ++_profileOperationSeq;
+  ProfileOperationFailure(super.profile, this.operationMessage);
   @override
-  List<Object?> get props => [profile, isSaving, operationMessage];
+  List<Object?> get props => [profile, isSaving, operationMessage, operationId];
 }
 
 class ProfileError extends ProfileState {
@@ -111,7 +115,7 @@ class ProfileBloc extends Bloc<ProfileEvent, ProfileState> {
         emit(
           ProfileOperationFailure(
             (state as ProfileLoaded).profile,
-            e.toString(),
+            e.toString().replaceFirst('Exception: ', ''),
           ),
         );
       } else {

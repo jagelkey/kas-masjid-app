@@ -107,7 +107,14 @@ class UserRepositoryImpl implements UserRepository {
           username: Value(user.username),
           role: Value(user.role),
           syncStatus: Value(newSyncStatus),
-          updatedAt: Value(DateTime.now()),
+          // The profiles pull cursor is MAX(updatedAt) over synced rows, so a
+          // synced row must never carry this device's clock: stamping "now"
+          // on every login made the next pull skip every profile change made
+          // since the last real sync. Null = "server time unknown" (ignored by
+          // the cursor; the next pull overwrites the row with server values).
+          updatedAt: newSyncStatus == domain_status.SyncStatus.synced
+              ? const Value(null)
+              : Value(DateTime.now()),
         ),
       );
 

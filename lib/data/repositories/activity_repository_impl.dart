@@ -82,7 +82,15 @@ class ActivityRepositoryImpl implements ActivityRepository {
       _db.activities,
     )..where((t) => t.id.equals(activity.id!))).getSingleOrNull();
 
-    if (existing == null) return;
+    if (existing == null) {
+      // Deleted meanwhile (e.g. pulled from another device while the edit
+      // form was open). Returning silently reported "berhasil" for an edit
+      // that was never stored.
+      throw Exception(
+        'Kegiatan ini sudah dihapus (mungkin dari perangkat lain). '
+        'Perubahan tidak disimpan.',
+      );
+    }
 
     final newSyncStatus =
         existing.syncStatus == domain_status.SyncStatus.pendingCreate
@@ -122,9 +130,7 @@ class ActivityRepositoryImpl implements ActivityRepository {
 
     await _db.transaction(() async {
       if (activity.remoteId != null) {
-        await (_db.update(
-          _db.activities,
-        )..where((t) => t.id.equals(id))).write(
+        await (_db.update(_db.activities)..where((t) => t.id.equals(id))).write(
           ActivitiesCompanion(
             syncStatus: Value(domain_status.SyncStatus.pendingDelete),
             updatedAt: Value(DateTime.now()),

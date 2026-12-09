@@ -49,3 +49,9 @@ jobs:
 
       - name: Test release script
         run: node --test scripts/test/terbit_update.test.mjs
+
+      # supabase_full_setup.sql is what new client projects run; it must
+      # contain every migration (it once lagged behind and silently dropped
+      # all security fixes after the initial schema).
+      - name: Full setup SQL is up to date
+        run: node scripts/build_full_setup.mjs --check

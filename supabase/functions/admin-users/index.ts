@@ -87,6 +87,29 @@ async function isLastAdmin(
   return (count ?? 0) === 0;
 }
 
+// Usernames are unique (case-insensitive) in profiles. Checking BEFORE
+// touching auth.users keeps create/update from being half-applied: the auth
+// account changed (or created) while the profiles write fails with 23505.
+async function usernameTaken(
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  username: string | undefined,
+  exceptUserId?: string,
+): Promise<boolean> {
+  const name = (username ?? "").trim();
+  if (!name) return false;
+  // ilike = the index's lower(username) comparison; escape its wildcards so
+  // "a_b" does not match "axb".
+  const pattern = name.replace(/[\\%_]/g, (c) => "\\" + c);
+  let query = admin.from("profiles").select("id").ilike("username", pattern);
+  if (exceptUserId) query = query.neq("id", exceptUserId);
+  const { data, error } = await query.limit(1);
+  if (error) throw error;
+  return (data ?? []).length > 0;
+}
+
+const USERNAME_TAKEN_MESSAGE = "Username sudah dipakai pengguna lain";
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -162,6 +185,19 @@ serve(async (req) => {
         );
       }
 
+      if (await usernameTaken(admin, body.username)) {
+        return jsonResponse({ success: false, error: USERNAME_TAKEN_MESSAGE }, 409);
+      }
+
+      // One-shot permit consumed by handle_new_user(). Auth inserts the
+      // auth.users row BEFORE it writes app_metadata, so the trigger cannot
+      // rely on provisioned_by_admin alone (see 20261210 migration).
+      const permitEmail = body.email.trim().toLowerCase();
+      const { error: permitError } = await admin
+        .from("user_provisioning")
+        .upsert({ email: permitEmail, created_at: new Date().toISOString() });
+      if (permitError) throw permitError;
+
       const { data, error } = await admin.auth.admin.createUser({
         email: body.email,
         password: body.password,
@@ -176,6 +212,9 @@ serve(async (req) => {
           role,
         },
       });
+      // On success the trigger already consumed the permit; on failure the
+      // transaction rolled back, so remove it ourselves.
+      await admin.from("user_provisioning").delete().eq("email", permitEmail);
       if (error) throw error;
 
       const userId = data.user?.id;
@@ -221,6 +260,10 @@ serve(async (req) => {
 
       if (role !== "admin" && (await isLastAdmin(admin, body.user_id))) {
         return jsonResponse({ success: false, error: LAST_ADMIN_MESSAGE }, 409);
+      }
+
+      if (await usernameTaken(admin, body.username, body.user_id)) {
+        return jsonResponse({ success: false, error: USERNAME_TAKEN_MESSAGE }, 409);
       }
 
       const attributes: Record<string, unknown> = {

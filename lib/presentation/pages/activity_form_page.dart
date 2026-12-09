@@ -67,6 +67,8 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
   Widget build(BuildContext context) {
     return BlocListener<ActivityBloc, ActivityState>(
       listener: (context, state) {
+        // Only results of THIS form's save.
+        if (!_isSubmitting) return;
         if (state is ActivityOperationSuccess) {
           ScaffoldMessenger.of(
             context,
@@ -208,6 +210,7 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
   }
 
   void _submit() {
+    if (_isSubmitting) return;
     if (_formKey.currentState!.validate()) {
       setState(() => _isSubmitting = true);
       final dateTime = DateTime(
