@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  anonKeyDari, argsAman, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug,
+  anonKeyDari, argsAman, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig,
 } from "../client.mjs";
 
 test("parseEnv/formatEnv round-trip, abaikan komentar", () => {
@@ -50,4 +50,9 @@ test("parseArgs", () => {
 test("argsAman: password DB dan dart-define tidak pernah tercetak", () => {
   const a = argsAman(["projects", "create", "x", "--db-password", "RAHASIA", "--dart-define=K=v", "--region", "r"]);
   assert.deepEqual(a, ["projects", "create", "x", "--db-password", "***", "--region", "r"]);
+});
+
+test("vercelConfig: berkas pemuat Flutter tidak di-cache", () => {
+  const src = vercelConfig().headers.map((h) => h.source).join(" ");
+  for (const f of ["index.html", "flutter_bootstrap.js", "flutter_service_worker.js"]) assert.ok(src.includes(f), f);
 });
