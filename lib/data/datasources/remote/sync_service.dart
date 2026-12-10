@@ -75,13 +75,18 @@ class SyncService {
           // anything the client wrote locally.
         };
 
-        // No .select() back: audit_logs SELECT is restricted to admin/ketua, so
-        // reading the row after insert threw for every other role and left
-        // their logs stuck pendingCreate forever. upsert(ignoreDuplicates) needs
-        // no read and is idempotent on the client-supplied id.
-        await _supabase!
-            .from('audit_logs')
-            .upsert(data, ignoreDuplicates: true);
+        // Plain insert, no .select() back and no upsert: audit_logs SELECT is
+        // restricted to admin/ketua, and Postgres applies SELECT policies to
+        // INSERT ... ON CONFLICT (even DO NOTHING), so upsert(ignoreDuplicates)
+        // failed RLS (42501) for every other role and left their logs stuck
+        // pendingCreate forever. Idempotency comes from the client-supplied id
+        // instead: a retry after a lost response hits 23505, meaning the row
+        // is already on the server.
+        try {
+          await _supabase!.from('audit_logs').insert(data);
+        } on PostgrestException catch (e) {
+          if (e.code != '23505') rethrow;
+        }
 
         await (_db.update(
           _db.auditLogs,
