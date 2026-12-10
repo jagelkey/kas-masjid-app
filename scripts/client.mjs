@@ -14,6 +14,9 @@
 //    node scripts/client.mjs build <slug> [--all-abi]
 //        APK rilis (arm64 secara bawaan) -> dist/<slug>/. Supabase URL + anon
 //        key di-bake lewat --dart-define dari clients/<slug>/client.env.
+//    node scripts/client.mjs web <slug> [--deploy]
+//        Versi web -> dist/<slug>/web/. Dengan --deploy: terbitkan ke Vercel
+//        sebagai project WEB_PROJECT (bawaan: <slug>) -> https://<slug>.vercel.app
 //    node scripts/client.mjs install <slug>     pasang APK ke HP via adb
 //    node scripts/client.mjs release <slug> [opsi terbit_update] --jalankan
 //        Terbitkan APK ke pembaruan otomatis (lihat docs/PEMBARUAN_OTOMATIS.md)
@@ -25,7 +28,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
 import {
-  copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, rmSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -260,6 +263,33 @@ function bangun(slug, opt) {
   }
 }
 
+/** Konfigurasi Vercel untuk build web: berkas pemuat selalu dicek ulang agar versi baru langsung terpakai. */
+export function vercelConfig() {
+  return {
+    headers: [
+      { source: "/(index.html|flutter_service_worker.js|flutter_bootstrap.js|version.json|)", headers: [{ key: "Cache-Control", value: "no-cache" }] },
+    ],
+  };
+}
+
+function bangunWeb(slug, opt) {
+  const k = bacaKlien(slug);
+  const defines = dartDefines(k);
+  cekAlat("flutter");
+  jalankan("flutter", ["build", "web", "--release", "--no-wasm-dry-run", ...defines]);
+  const tujuan = join(dirDist, slug, "web");
+  rmSync(tujuan, { recursive: true, force: true });
+  cpSync(join(akar, "build", "web"), tujuan, { recursive: true });
+  writeFileSync(join(tujuan, "vercel.json"), JSON.stringify(vercelConfig(), null, 2) + "\n");
+  log(`dist/${slug}/web siap.`);
+  if (!opt.deploy) return;
+  cekAlat("vercel");
+  const proyek = k.WEB_PROJECT || slug;
+  jalankan("vercel", ["link", "--yes", "--project", proyek, "--cwd", tujuan]);
+  jalankan("vercel", ["deploy", "--prod", "--yes", "--cwd", tujuan]);
+  log(`Terbit: https://${proyek}.vercel.app`);
+}
+
 function pasang(slug) {
   bacaKlien(slug);
   const dir = join(dirDist, slug);
@@ -289,6 +319,7 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     case "build": return bangun(pos[0] ?? gagal("Pakai: build <slug>"), opt);
+    case "web": return bangunWeb(pos[0] ?? gagal("Pakai: web <slug> [--deploy]"), opt);
     case "install": return pasang(pos[0] ?? gagal("Pakai: install <slug>"));
     case "release": return terbit(pos[0] ?? gagal("Pakai: release <slug> ..."), rest.slice(1));
     case "list": {
@@ -297,7 +328,7 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     default:
-      log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 26).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+      log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 29).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
   }
 }
 

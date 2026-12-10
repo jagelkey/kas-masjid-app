@@ -15,7 +15,15 @@ Satu masjid = satu project Supabase sendiri. Semua dikerjakan `scripts/client.mj
 node scripts/client.mjs new al-althaf     # buat project + migrasi + edge function + auth
 node scripts/client.mjs build al-althaf   # APK arm64 -> dist/al-althaf/
 node scripts/client.mjs install al-althaf # pasang ke HP via adb (opsional)
+node scripts/client.mjs web al-althaf --deploy  # versi web -> https://al-althaf.vercel.app
 ```
+
+Versi web memakai backend Supabase yang sama dengan APK, jadi pengguna login
+dengan akun yang sama. Data offline-nya disimpan di browser (IndexedDB/OPFS).
+Nama project Vercel bawaannya sama dengan slug; untuk nama lain, isi
+`WEB_PROJECT=<nama>` di `clients/<slug>/client.env`. Perintah ini perlu
+`vercel` CLI yang sudah login (`vercel login`). Jalankan ulang perintah yang
+sama setiap kali ada versi baru.
 
 Kredensial tersimpan di `clients/<slug>/client.env` (di-ignore git — **cadangkan
 folder `clients/` di tempat aman**, password database hanya ada di situ).

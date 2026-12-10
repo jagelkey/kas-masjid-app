@@ -25,6 +25,7 @@ flutter pub get
 flutter run --dart-define=SUPABASE_URL=https://xxx.supabase.co --dart-define=SUPABASE_ANON_KEY=...
 
 node scripts/client.mjs build <slug>     # APK rilis -> dist/<slug>/
+node scripts/client.mjs web <slug> --deploy  # versi web -> https://<slug>.vercel.app
 ```
 
 Build tanpa kedua nilai itu menghasilkan app offline-penuh tanpa backend;
