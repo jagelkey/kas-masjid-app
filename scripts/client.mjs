@@ -285,8 +285,13 @@ function bangunWeb(slug, opt) {
   if (!opt.deploy) return;
   cekAlat("vercel");
   const proyek = k.WEB_PROJECT || slug;
-  jalankan("vercel", ["link", "--yes", "--project", proyek, "--cwd", tujuan]);
-  jalankan("vercel", ["deploy", "--prod", "--yes", "--cwd", tujuan]);
+  // Tim Vercel (WEB_SCOPE di client.env, atau VERCEL_SCOPE di .env): wajib bila
+  // akun punya tim, karena CLI non-interaktif tidak memilih tim sendiri dan
+  // folder web dibuat ulang tiap build (tautan .vercel lama ikut terhapus).
+  const scope = k.WEB_SCOPE || envGlobal().VERCEL_SCOPE;
+  const sc = scope ? ["--scope", scope] : [];
+  jalankan("vercel", ["link", "--yes", "--project", proyek, "--cwd", tujuan, ...sc]);
+  jalankan("vercel", ["deploy", "--prod", "--yes", "--cwd", tujuan, ...sc]);
   log(`Terbit: https://${proyek}.vercel.app`);
 }
 
