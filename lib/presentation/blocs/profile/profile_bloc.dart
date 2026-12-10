@@ -63,10 +63,7 @@ class ProfileError extends ProfileState {
 class ProfileBloc extends Bloc<ProfileEvent, ProfileState> {
   final MosqueProfileRepository _repository;
 
-  static const _placeholder = MosqueProfile(
-    name: 'Nama Masjid',
-    address: 'Alamat Masjid',
-  );
+  static const _placeholder = ProfilePlaceholder.profile;
 
   ProfileBloc(this._repository) : super(ProfileInitial()) {
     on<LoadProfile>(_onLoadProfile, transformer: restartable());

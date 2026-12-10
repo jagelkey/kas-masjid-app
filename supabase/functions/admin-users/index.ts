@@ -263,7 +263,7 @@ serve(async (req) => {
         }
       }
 
-      if (role !== "admin" && (await isLastAdmin(admin, body.user_id))) {
+      if (body.role && role !== "admin" && (await isLastAdmin(admin, body.user_id))) {
         return jsonResponse({ success: false, error: LAST_ADMIN_MESSAGE }, 409);
       }
 
@@ -275,7 +275,7 @@ serve(async (req) => {
         user_metadata: {
           full_name: body.full_name,
           username: body.username,
-          role,
+          ...(body.role ? { role: body.role } : {}),
         },
       };
       if (body.email) attributes.email = body.email;
@@ -293,7 +293,9 @@ serve(async (req) => {
           email: body.email,
           full_name: body.full_name,
           username: body.username,
-          role,
+          // Only when the caller sent one: defaulting to "viewer" here would
+          // silently demote anyone updated by a caller that left it out.
+          ...(body.role ? { role: body.role } : {}),
         })
         .eq("id", body.user_id)
         .select("updated_at")

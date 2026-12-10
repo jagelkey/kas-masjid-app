@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:masjid_app/core/utils/web_image.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -253,7 +255,18 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildLogo(MosqueProfile profile, {double radius = 24}) {
-    if (profile.logoPath != null && File(profile.logoPath!).existsSync()) {
+    final webLogo = profile.logoPath == null
+        ? null
+        : decodeImageDataUrl(profile.logoPath!);
+    if (webLogo != null) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundImage: MemoryImage(webLogo.bytes),
+      );
+    }
+    if (!kIsWeb &&
+        profile.logoPath != null &&
+        File(profile.logoPath!).existsSync()) {
       return CircleAvatar(
         radius: radius,
         backgroundImage: FileImage(File(profile.logoPath!)),
@@ -283,6 +296,15 @@ class _SettingsPageState extends State<SettingsPage> {
         maxWidth: 512,
       );
       if (picked == null) return null;
+      // Web has no app documents directory (path_provider throws) and the
+      // picker's blob: URL dies on reload: keep the image itself instead.
+      if (kIsWeb) {
+        return imageDataUrl(
+          await picked.readAsBytes(),
+          mimeType: picked.mimeType,
+          prefix: 'logo',
+        );
+      }
       final dir = await getApplicationDocumentsDirectory();
       final target = File(
         p.join(

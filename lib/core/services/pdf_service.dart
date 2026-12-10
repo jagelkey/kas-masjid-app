@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:injectable/injectable.dart';
 import 'package:intl/intl.dart';
+import 'package:masjid_app/core/utils/web_image.dart';
 import 'package:masjid_app/domain/entities/mosque_profile.dart';
 import 'package:masjid_app/domain/entities/qurban.dart';
 import 'package:masjid_app/domain/entities/transaction.dart';
@@ -113,7 +114,7 @@ class PdfService {
     String period,
     MosqueProfile? profile,
     String? title,
-    pw.MemoryImage? logo,
+    pw.ImageProvider? logo,
   ) {
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -149,6 +150,15 @@ class PdfService {
                         ),
                       ),
                     pw.SizedBox(height: 8),
+                    // The report title used to appear only without a
+                    // profile, so real reports never said what they were.
+                    pw.Text(
+                      title ?? 'Laporan Kas Masjid',
+                      style: pw.TextStyle(
+                        fontSize: 16,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
                   ] else
                     pw.Text(
                       title ?? 'Laporan Kas Masjid',
@@ -178,7 +188,11 @@ class PdfService {
         // "Periode Ini", not "Bulan Ini": generateReport() receives the totals
         // of whatever the user filtered, which is frequently all-time or a
         // custom range. The numbers were right; the label lied.
-        _buildSummaryItem('Saldo Periode Ini', income - expense, PdfColors.blue),
+        _buildSummaryItem(
+          'Saldo Periode Ini',
+          income - expense,
+          PdfColors.blue,
+        ),
       ],
     );
   }
@@ -203,8 +217,20 @@ class PdfService {
     );
   }
 
-  Future<pw.MemoryImage?> _loadLogo(MosqueProfile? profile) async {
+  Future<pw.ImageProvider?> _loadLogo(MosqueProfile? profile) async {
     try {
+      // A logo picked on web is kept as a data: URL until it uploads.
+      final webLogo = profile?.logoPath == null
+          ? null
+          : decodeImageDataUrl(profile!.logoPath!);
+      if (webLogo != null) return pw.MemoryImage(webLogo.bytes);
+      if (kIsWeb && profile?.logoUrl != null) {
+        // dart:io HttpClient throws on web; the printing package fetches
+        // through the browser instead.
+        return await networkImage(
+          profile!.logoUrl!,
+        ).timeout(const Duration(seconds: 8));
+      }
       if (profile?.logoUrl != null) {
         // Bounded network wait: without a timeout a stalled logo download
         // blocks the whole print sheet indefinitely on poor connectivity
@@ -222,7 +248,7 @@ class PdfService {
             .toList()
             .timeout(const Duration(seconds: 8));
         return pw.MemoryImage(Uint8List.fromList(bytes));
-      } else if (profile?.logoPath != null) {
+      } else if (!kIsWeb && profile?.logoPath != null) {
         final file = File(profile!.logoPath!);
         if (await file.exists()) {
           final bytes = await file.readAsBytes();

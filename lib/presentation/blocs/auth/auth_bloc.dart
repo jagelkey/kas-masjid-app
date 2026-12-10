@@ -4,10 +4,12 @@ import 'dart:io' show SocketException;
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
+import 'package:get_it/get_it.dart';
 import 'package:injectable/injectable.dart';
 import 'package:masjid_app/core/router/app_router.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
+import 'package:masjid_app/data/datasources/remote/sync_service.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as domain_status;
 import 'package:masjid_app/domain/entities/user.dart' as domain;
 import 'package:masjid_app/domain/repositories/user_repository.dart';
@@ -96,6 +98,13 @@ class AuthInitial extends AuthState {}
 
 class AuthLoading extends AuthState {}
 
+class _ServerRoleChanged extends AuthEvent {
+  final String role;
+  const _ServerRoleChanged(this.role);
+  @override
+  List<Object?> get props => [role];
+}
+
 class Authenticated extends AuthState {
   final User user;
   final UserRole role;
@@ -146,12 +155,38 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     on<UpdateProfileRequested>(_onUpdateProfileRequested);
     on<LogoutRequested>(_onLogoutRequested);
     on<OfflineLoginRequested>(_onOfflineLoginRequested);
+    on<_ServerRoleChanged>(_onServerRoleChanged);
 
     try {
       _supabase = Supabase.instance.client;
     } catch (_) {
       _supabase = null;
     }
+    if (GetIt.I.isRegistered<SyncService>()) {
+      _roleSub = GetIt.I<SyncService>().selfRoleUpdates.listen(
+        (role) => add(_ServerRoleChanged(role)),
+      );
+    }
+  }
+
+  StreamSubscription<String>? _roleSub;
+
+  /// An admin changed this user's role elsewhere and sync just pulled it:
+  /// switch the running session over, so its screens match what the server
+  /// will now accept.
+  void _onServerRoleChanged(_ServerRoleChanged event, Emitter<AuthState> emit) {
+    final current = state;
+    if (current is! Authenticated) return;
+    final role = _roleFromName(event.role);
+    if (role == current.role) return;
+    globalAuthNotifier.setRole(role);
+    emit(Authenticated(current.user, role: role));
+  }
+
+  @override
+  Future<void> close() async {
+    await _roleSub?.cancel();
+    return super.close();
   }
 
   Future<void> _onUpdateProfileRequested(

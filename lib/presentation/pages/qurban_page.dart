@@ -157,7 +157,9 @@ class _QurbanPageState extends State<QurbanPage> {
 
   Future<void> _generatePdf(BuildContext context, QurbanLoaded state) async {
     final profileState = context.read<ProfileBloc>().state;
-    final profile = profileState is ProfileLoaded ? profileState.profile : null;
+    final loaded = profileState is ProfileLoaded ? profileState.profile : null;
+    // The pre-sync placeholder must not head an official report.
+    final profile = loaded == null || loaded.isPlaceholder ? null : loaded;
     final messenger = ScaffoldMessenger.of(context);
     final errorColor = Theme.of(context).colorScheme.error;
     messenger.showSnackBar(

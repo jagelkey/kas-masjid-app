@@ -91,9 +91,13 @@ class TransactionListPage extends StatelessWidget {
                 }
 
                 final profileState = context.read<ProfileBloc>().state;
-                final profile = profileState is ProfileLoaded
+                final loaded = profileState is ProfileLoaded
                     ? profileState.profile
                     : null;
+                // The pre-sync placeholder must not head an official report.
+                final profile = loaded == null || loaded.isPlaceholder
+                    ? null
+                    : loaded;
 
                 // Fire-and-forget before: a failed font/logo fetch or a device
                 // without a print service left the user tapping with no result.

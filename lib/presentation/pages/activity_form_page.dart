@@ -230,8 +230,12 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
         title: _titleController.text,
         type: _selectedType,
         date: dateTime,
-        picName: _picController.text,
-        description: _descriptionController.text,
+        picName: _picController.text.trim().isEmpty
+            ? null
+            : _picController.text.trim(),
+        description: _descriptionController.text.trim().isEmpty
+            ? null
+            : _descriptionController.text.trim(),
       );
 
       if (widget.activity == null) {

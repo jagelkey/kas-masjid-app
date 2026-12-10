@@ -15,6 +15,20 @@ class MosqueProfile extends Equatable {
     this.logoUrl,
   });
 
+  /// The stand-in shown before any profile exists locally (fresh install,
+  /// before the first pull). Never print it on reports or push it over the
+  /// server's real profile.
+  bool get isPlaceholder =>
+      id == null &&
+      name == ProfilePlaceholder.name &&
+      (address == null || address == ProfilePlaceholder.address);
+
   @override
   List<Object?> get props => [id, name, address, logoPath, logoUrl];
+}
+
+abstract final class ProfilePlaceholder {
+  static const name = 'Nama Masjid';
+  static const address = 'Alamat Masjid';
+  static const profile = MosqueProfile(name: name, address: address);
 }

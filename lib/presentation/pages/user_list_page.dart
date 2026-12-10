@@ -287,7 +287,7 @@ class _UserListPageState extends State<UserListPage> {
                 _addNewUser(
                   nameController.text,
                   usernameController.text,
-                  emailController.text,
+                  emailController.text.trim().toLowerCase(),
                   selectedRole,
                   passwordController.text,
                 );
@@ -762,7 +762,7 @@ class _UserListPageState extends State<UserListPage> {
                   user,
                   nameController.text,
                   usernameController.text,
-                  emailController.text,
+                  emailController.text.trim().toLowerCase(),
                   isSelf ? user.role : selectedRole,
                   passwordController.text,
                 );
@@ -861,15 +861,20 @@ class _UserListPageState extends State<UserListPage> {
               }
               return;
             }
-            if (!result.isNetworkFailure && mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'Server menolak membuat user: '
-                    '${result.message ?? 'tidak diketahui'}',
+            if (!result.isNetworkFailure) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Server menolak membuat user: '
+                      '${result.message ?? 'tidak diketahui'}',
+                    ),
                   ),
-                ),
-              );
+                );
+              }
+              // A definite refusal: saving locally would report success and
+              // then fail the same way on every sync.
+              return;
             }
           } catch (e) {
             debugPrint('Gagal create user online saat edit: $e');

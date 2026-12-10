@@ -49,8 +49,12 @@ class TransactionRepositoryImpl implements TransactionRepository {
     }
 
     // Sort by date descending
+    // Entries default to midnight of their day, so same-day rows tie on
+    // date; newest-entered first keeps "Transaksi Terakhir" honest.
     query.orderBy([
       (t) => OrderingTerm(expression: t.date, mode: OrderingMode.desc),
+      (t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.desc),
+      (t) => OrderingTerm(expression: t.id, mode: OrderingMode.desc),
     ]);
 
     return query.watch().map((rows) {

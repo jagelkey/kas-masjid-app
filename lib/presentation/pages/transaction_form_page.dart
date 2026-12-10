@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:masjid_app/core/utils/web_image.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -176,9 +177,11 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
           for (var picked in pickedFiles) {
             if ((_proofPaths.length + _proofUrls.length) >= 10) break;
             if (kIsWeb) {
-              setState(() {
-                _proofPaths.add(picked.path);
-              });
+              final url = imageDataUrl(
+                await picked.readAsBytes(),
+                mimeType: picked.mimeType,
+              );
+              setState(() => _proofPaths.add(url));
             } else {
               await _saveImageLocally(picked.path);
             }
@@ -192,9 +195,11 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
         );
         if (picked != null) {
           if (kIsWeb) {
-            setState(() {
-              _proofPaths.add(picked.path);
-            });
+            final url = imageDataUrl(
+              await picked.readAsBytes(),
+              mimeType: picked.mimeType,
+            );
+            setState(() => _proofPaths.add(url));
           } else {
             await _saveImageLocally(picked.path);
           }
@@ -410,6 +415,9 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
   Widget build(BuildContext context) {
     return BlocListener<TransactionBloc, TransactionState>(
       listener: (context, state) {
+        // The bloc is shared with the list: a delete finishing there must not
+        // close this form as if it had been saved.
+        if (!_isSubmitting) return;
         if (state is TransactionOperationSuccess) {
           ScaffoldMessenger.of(
             context,
@@ -642,7 +650,9 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
         type: _type,
         amount: amount,
         category: _selectedCategory!,
-        description: _descriptionController.text,
+        description: _descriptionController.text.trim().isEmpty
+            ? null
+            : _descriptionController.text.trim(),
         date: _selectedDate,
         proofPaths: _proofPaths, // Pass the list of local paths
         proofUrls: _proofUrls,
