@@ -69,7 +69,11 @@ export function bacaVersi(teks) {
  * x86_64=4). Yang dibandingkan aplikasi adalah versionCode TERPASANG dari
  * Android, jadi manifest harus memuat angka yang sama dengan APK-nya. */
 export function offsetAbi(namaBerkas) {
-  const m = basename(namaBerkas).match(/^app-(armeabi-v7a|arm64-v8a|x86_64)-release\.apk$/);
+  // Juga nama dari `client.mjs build` (masjid-<slug>-<versi>-arm64-v8a.apk):
+  // dulu hanya nama keluaran Flutter dikenali, sehingga rilis lewat
+  // `client.mjs release` tercatat tanpa offset (2007 < 4006 terpasang) dan
+  // HP tidak pernah ditawari pembaruan.
+  const m = basename(namaBerkas).match(/(?:^|-)(armeabi-v7a|arm64-v8a|x86_64)(?:-release)?\.apk$/);
   return m ? { "armeabi-v7a": 1000, "arm64-v8a": 2000, x86_64: 4000 }[m[1]] : 0;
 }
 
