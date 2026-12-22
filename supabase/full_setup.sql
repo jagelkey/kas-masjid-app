@@ -1,5 +1,5 @@
 -- =====================================================================
--- supabase_full_setup.sql — GENERATED, DO NOT EDIT BY HAND.
+-- supabase/full_setup.sql — GENERATED, DO NOT EDIT BY HAND.
 -- Concatenation of every supabase/migrations/*.sql in filename order.
 -- Each migration is idempotent, so this is safe on a NEW project and on
 -- an EXISTING one (it never rolls back later security fixes).

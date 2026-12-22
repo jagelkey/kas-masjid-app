@@ -5,6 +5,7 @@ import 'package:masjid_app/core/update/app_update.dart';
 import 'package:masjid_app/core/update/app_updater.dart';
 import 'package:masjid_app/presentation/blocs/update/update_cubit.dart';
 import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/app_layout.dart';
 
 String _mb(int bytes) => '${(bytes / 1048576).toStringAsFixed(1)} MB';
 
@@ -23,25 +24,25 @@ class UpdateCard extends StatelessWidget {
         final offer = s.offer;
         if (offer == null) {
           final installed = s.installed.code > 0
-              ? 'Terpasang ${s.installed}'
+              ? 'Terpasang ${s.installed.name}'
               : 'Versi tidak terbaca';
           return AppActionTile(
             key: const ValueKey('update_version_tile'),
             icon: Icons.system_update_rounded,
             title: 'Versi aplikasi',
             subtitle: !appUpdateSupported
-                ? '$installed · pembaruan otomatis hanya di APK Android'
+                ? '$installed, pembaruan otomatis hanya di Android'
                 : !context.read<UpdateCubit>().configured
-                ? '$installed · pembaruan otomatis belum diatur untuk build ini'
+                ? '$installed, pembaruan otomatis belum diatur'
                 : s.checking
-                ? '$installed · memeriksa pembaruan...'
-                : '$installed · ketuk untuk memeriksa pembaruan',
+                ? '$installed, memeriksa pembaruan...'
+                : '$installed, ketuk untuk memeriksa pembaruan',
             trailing: s.checking
                 ? const SizedBox.square(
                     dimension: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.refresh_rounded),
+                : null,
             onTap:
                 s.checking ||
                     !appUpdateSupported ||
@@ -56,10 +57,10 @@ class UpdateCard extends StatelessWidget {
                       UpdateCheckResult.upToDate =>
                         'Aplikasi sudah versi terbaru.',
                       UpdateCheckResult.failed =>
-                        'Gagal memeriksa pembaruan — periksa koneksi internet, '
+                        'Gagal memeriksa pembaruan. Periksa koneksi internet, '
                             'lalu coba lagi.',
                       UpdateCheckResult.unavailable =>
-                        'Pembaruan otomatis tidak tersedia di build ini.',
+                        'Pembaruan otomatis tidak tersedia di versi ini.',
                     };
                     if (pesan != null) {
                       messenger.showSnackBar(SnackBar(content: Text(pesan)));
@@ -71,17 +72,17 @@ class UpdateCard extends StatelessWidget {
         final subtitle = switch (s.progress.phase) {
           UpdatePhase.downloading =>
             s.progress.waitingNetwork
-                ? 'Menunggu jaringan — unduhan dilanjutkan otomatis'
+                ? 'Menunggu jaringan, unduhan dilanjutkan otomatis'
                 : 'Mengunduh ${((s.progress.fraction ?? 0) * 100).round()}% '
                       '(tetap berjalan di latar belakang)',
           UpdatePhase.downloaded ||
-          UpdatePhase.ready => 'Siap dipasang — ketuk untuk memasang',
+          UpdatePhase.ready => 'Siap dipasang, ketuk untuk memasang',
           UpdatePhase.failed when s.retrying =>
-            'Jaringan bermasalah — mencoba lagi sendiri '
+            'Jaringan bermasalah, mencoba lagi sendiri '
                 '(${s.retryAttempt}/${UpdateCubit.maxRetry})',
-          UpdatePhase.failed => 'Unduhan terhenti — ketuk untuk mengulang',
+          UpdatePhase.failed => 'Unduhan terhenti, ketuk untuk mengulang',
           UpdatePhase.idle when s.mandatory =>
-            'Wajib — versi ${s.installed.name} sudah terlalu lama',
+            'Wajib: versi ${s.installed.name} sudah terlalu lama',
           UpdatePhase.idle when s.requiredModules.isNotEmpty =>
             'Wajib untuk modul ${s.requiredModules.map(_moduleText).join(', ')}',
           UpdatePhase.idle =>
@@ -94,7 +95,8 @@ class UpdateCard extends StatelessWidget {
               ? 'Pembaruan wajib ${offer.versionName}'
               : 'Versi baru ${offer.versionName} tersedia',
           subtitle: subtitle,
-          accentColor: wajib ? AppColors.gold : AppColors.primary,
+          tone: wajib ? AppTone.warning : AppTone.teal,
+          trailing: wajib ? null : const AppBadge('Baru', tone: AppTone.teal),
           onTap: () => showUpdateSheet(context),
         );
       },
@@ -106,191 +108,192 @@ class UpdateCard extends StatelessWidget {
 /// di [UpdateCubit] dan byte-nya diunduh DownloadManager.
 Future<void> showUpdateSheet(BuildContext context) {
   final cubit = context.read<UpdateCubit>();
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (_) =>
-        BlocProvider.value(value: cubit, child: const _UpdateSheet()),
+  final s = cubit.state;
+  Widget live(Widget child) => BlocProvider.value(value: cubit, child: child);
+  return showAppOverlay<void>(
+    context,
+    title: s.mandatory || s.requiredModules.isNotEmpty
+        ? 'Pembaruan wajib'
+        : 'Pembaruan tersedia',
+    maxWidth: 520,
+    body: (_) => live(const _UpdateBody()),
+    footer: (_) => live(const _UpdateActions()),
   );
 }
 
-class _UpdateSheet extends StatelessWidget {
-  const _UpdateSheet();
+class _UpdateBody extends StatelessWidget {
+  const _UpdateBody();
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SafeArea(
-      child: BlocBuilder<UpdateCubit, UpdateState>(
-        builder: (context, s) {
-          final offer = s.offer;
-          if (offer == null) {
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+    return BlocBuilder<UpdateCubit, UpdateState>(
+      builder: (context, s) {
+        final offer = s.offer;
+        if (offer == null) {
+          return Text(
+            'Aplikasi sudah versi terbaru.',
+            style: AppFonts.body(16),
+          );
+        }
+        final p = s.progress;
+        // The same name with a higher build number is still an update; the
+        // number is only worth showing then.
+        final sameName = s.installed.name == offer.versionName;
+        return AppStack(
+          children: [
+            Column(
+              children: [
+                AppKeyValue(
+                  'Versi terpasang',
+                  s.installed.code == 0
+                      ? 'Tidak terbaca'
+                      : sameName
+                      ? '${s.installed}'
+                      : s.installed.name,
+                ),
+                AppKeyValue(
+                  'Versi baru',
+                  sameName ? offer.label : offer.versionName,
+                  strong: true,
+                ),
+                AppKeyValue('Ukuran unduhan', _mb(offer.size), last: true),
+              ],
+            ),
+            if (s.mandatory)
+              const AppStatusBanner(
+                icon: Icons.priority_high_rounded,
+                tone: AppBannerTone.warning,
+                title: 'Versi ini sudah terlalu lama',
+                message: 'Perbarui secepatnya agar sinkronisasi tetap aman.',
+              ),
+            if (s.requiredModules.isNotEmpty)
+              AppStatusBanner(
+                icon: Icons.extension_outlined,
+                tone: AppBannerTone.warning,
+                title: 'Diperlukan untuk modul',
+                message: s.requiredModules.map(_moduleText).join('\n'),
+              ),
+            if (offer.notes != null)
+              AppStack(
+                gap: 6,
                 children: [
                   Text(
-                    'Aplikasi sudah versi terbaru',
-                    style: theme.textTheme.titleLarge,
+                    'Yang baru',
+                    style: AppFonts.body(14, weight: FontWeight.w600),
                   ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('Tutup'),
-                    ),
+                  Text(offer.notes!, style: AppFonts.body(16, height: 1.55)),
+                ],
+              ),
+            if (p.phase == UpdatePhase.downloading || s.retrying)
+              AppStack(
+                gap: 6,
+                children: [
+                  LinearProgressIndicator(
+                    value: s.retrying ? null : p.fraction,
+                    minHeight: 8,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  Text(
+                    s.retrying
+                        ? 'Jaringan bermasalah, mencoba lagi sendiri '
+                              '(${s.retryAttempt}/${UpdateCubit.maxRetry})'
+                        : p.waitingNetwork
+                        ? 'Menunggu jaringan, dilanjutkan otomatis'
+                        : '${_mb(p.received)} dari ${_mb(p.total)}',
+                    style: AppFonts.body(14, color: AppColors.muted),
                   ),
                 ],
               ),
-            );
-          }
-          final cubit = context.read<UpdateCubit>();
-          final p = s.progress;
-          final downloading = p.phase == UpdatePhase.downloading;
-          final ready =
-              p.phase == UpdatePhase.ready || p.phase == UpdatePhase.downloaded;
-          final label = s.busy
-              ? 'Memeriksa...'
-              : ready
-              ? (p.phase == UpdatePhase.ready && !s.needsPermission
-                    ? 'Pasang lagi'
-                    : 'Pasang sekarang')
-              : downloading
-              ? 'Mengunduh...'
-              : p.phase == UpdatePhase.failed
-              ? 'Ulangi unduhan'
-              : 'Unduh & pasang';
-          return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  s.mandatory || s.requiredModules.isNotEmpty
-                      ? 'Pembaruan wajib'
-                      : 'Versi baru tersedia',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '${s.installed} → ${offer.label} · ${_mb(offer.size)}',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: AppColors.muted,
-                  ),
-                ),
-                if (s.mandatory) ...[
-                  const SizedBox(height: 12),
-                  const AppStatusBanner(
-                    icon: Icons.priority_high_rounded,
-                    tone: AppBannerTone.warning,
-                    title: 'Versi ini sudah di bawah minimum vendor',
-                    message:
-                        'Perbarui secepatnya agar sinkronisasi tetap aman.',
-                  ),
-                ],
-                if (s.requiredModules.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  AppStatusBanner(
-                    icon: Icons.extension_rounded,
-                    tone: AppBannerTone.warning,
-                    title: 'Diperlukan untuk modul',
-                    message: s.requiredModules.map(_moduleText).join('\n'),
-                  ),
-                ],
-                if (offer.notes != null) ...[
-                  const SizedBox(height: 12),
-                  Text('Yang baru', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  Text(offer.notes!),
-                ],
-                const SizedBox(height: 12),
-                Text(
-                  'Pastikan data sudah tersinkron sebelum memasang. Unduhan '
-                  'tetap berjalan di latar belakang jika lembar ini ditutup.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: AppColors.muted,
-                  ),
-                ),
-                if (downloading || (s.retrying)) ...[
-                  const SizedBox(height: 16),
-                  LinearProgressIndicator(
-                    value: s.retrying ? null : p.fraction,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    s.retrying
-                        ? 'Jaringan bermasalah — mencoba lagi sendiri '
-                              '(${s.retryAttempt}/${UpdateCubit.maxRetry})'
-                        : p.waitingNetwork
-                        ? 'Menunggu jaringan — dilanjutkan otomatis'
-                        : '${_mb(p.received)} dari ${_mb(p.total)}',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
-                if (s.needsPermission) ...[
-                  const SizedBox(height: 12),
-                  const AppStatusBanner(
-                    icon: Icons.security_rounded,
-                    tone: AppBannerTone.info,
-                    title: 'Izinkan pemasangan dari aplikasi ini',
-                    message:
-                        'Aktifkan "Izinkan dari sumber ini" di halaman yang '
-                        'terbuka, kembali ke aplikasi, lalu ketuk Pasang lagi.',
-                  ),
-                ],
-                if (s.error != null) ...[
-                  const SizedBox(height: 12),
-                  AppStatusBanner(
-                    icon: Icons.error_outline_rounded,
-                    tone: AppBannerTone.danger,
-                    title: 'Pembaruan bermasalah',
-                    message: s.error,
-                  ),
-                ],
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    key: const ValueKey('update_primary_button'),
-                    onPressed: s.busy || downloading
-                        ? null
-                        : cubit.downloadAndInstall,
-                    icon: const Icon(Icons.system_update_rounded),
-                    label: Text(label),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: Text(
-                          downloading ? 'Tutup (unduhan lanjut)' : 'Nanti saja',
-                        ),
-                      ),
-                    ),
-                    if (downloading || s.retrying) ...[
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: cubit.cancel,
-                        child: const Text('Batalkan'),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
+            if (s.needsPermission)
+              const AppStatusBanner(
+                icon: Icons.security_rounded,
+                title: 'Izinkan pemasangan dari aplikasi ini',
+                message:
+                    'Aktifkan "Izinkan dari sumber ini" di halaman yang '
+                    'terbuka, kembali ke aplikasi, lalu ketuk Pasang sekarang.',
+              ),
+            if (s.error != null)
+              AppStatusBanner(
+                icon: Icons.error_outline_rounded,
+                tone: AppBannerTone.danger,
+                title: 'Pembaruan bermasalah',
+                message: s.error,
+              ),
+            const AppStatusBanner(
+              icon: Icons.info_outline_rounded,
+              title: 'Data Anda tetap aman',
+              message:
+                  'Pembaruan tidak menghapus catatan di perangkat ini. Unduhan '
+                  'tetap berjalan jika jendela ini ditutup.',
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _UpdateActions extends StatelessWidget {
+  const _UpdateActions();
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<UpdateCubit, UpdateState>(
+      builder: (context, s) {
+        void close() => Navigator.of(context).pop();
+        if (s.offer == null) {
+          return AppOverlayActions(
+            primary: OutlinedButton(
+              onPressed: close,
+              child: const Text('Tutup'),
             ),
           );
-        },
-      ),
+        }
+        final cubit = context.read<UpdateCubit>();
+        final phase = s.progress.phase;
+        final downloading = phase == UpdatePhase.downloading;
+        final label = s.busy
+            ? 'Memeriksa...'
+            : phase == UpdatePhase.ready && !s.needsPermission
+            ? 'Pasang lagi'
+            : phase == UpdatePhase.ready || phase == UpdatePhase.downloaded
+            ? 'Pasang sekarang'
+            : downloading
+            ? 'Mengunduh...'
+            : phase == UpdatePhase.failed
+            ? 'Ulangi unduhan'
+            : 'Unduh dan pasang';
+        final primary = FilledButton.icon(
+          key: const ValueKey('update_primary_button'),
+          onPressed: s.busy || downloading ? null : cubit.downloadAndInstall,
+          icon: const Icon(Icons.download_rounded, size: 20),
+          label: Text(label),
+        );
+        final later = OutlinedButton(
+          onPressed: close,
+          child: Text(downloading ? 'Tutup (unduhan lanjut)' : 'Nanti'),
+        );
+        final cancel = downloading || s.retrying
+            ? TextButton(onPressed: cubit.cancel, child: const Text('Batalkan'))
+            : null;
+        if (cancel == null) {
+          return AppOverlayActions(secondary: later, primary: primary);
+        }
+        // Three buttons do not fit next to each other on a phone.
+        return AppStack(
+          gap: 8,
+          children: [
+            primary,
+            Row(
+              children: [
+                Expanded(child: later),
+                const SizedBox(width: 8),
+                cancel,
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 }

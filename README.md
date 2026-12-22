@@ -25,6 +25,7 @@ flutter pub get
 flutter run --dart-define=SUPABASE_URL=https://xxx.supabase.co --dart-define=SUPABASE_ANON_KEY=...
 
 node scripts/client.mjs build <slug>     # APK rilis -> dist/<slug>/
+node scripts/client.mjs web <slug> --deploy  # versi web -> https://<slug>.vercel.app
 ```
 
 Build tanpa kedua nilai itu menghasilkan app offline-penuh tanpa backend;
@@ -38,21 +39,23 @@ Satu masjid = satu project Supabase. Panduan lengkap (buat project, migrasi,
 deploy function, build, rilis): **[docs/ONBOARDING.md](docs/ONBOARDING.md)**.
 
 ```bash
+node scripts/client.mjs doctor                # cek mesin siap onboarding
 node scripts/client.mjs new <slug>            # masjid baru, otomatis penuh
 node scripts/client.mjs migrate --all         # dorong migrasi ke semua klien
+node scripts/client.mjs clean                 # hapus cache build & APK versi lama
 ```
 
 Skema ada di `supabase/migrations/` (sumber kebenaran);
-`supabase_full_setup.sql` dibangkitkan darinya (`node scripts/build_full_setup.mjs`)
+`supabase/full_setup.sql` dibangkitkan darinya (`node scripts/build_full_setup.mjs`)
 untuk instalasi manual lewat SQL Editor.
 
 ## Struktur
 
 ```
 lib/            kode Flutter (data / domain / presentation)
-supabase/       migrations, edge function, skrip SQL perawatan
+supabase/       migrations, edge function, full_setup.sql, skrip SQL perawatan
 scripts/        client.mjs (onboarding/build), terbit_update.mjs, build_full_setup.mjs
-docs/           panduan; docs/archive = laporan audit lama
+docs/           panduan onboarding & pembaruan otomatis
 clients/ dist/  lokal saja, di-ignore git (kredensial & APK)
 ```
 

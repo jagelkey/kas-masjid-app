@@ -5,19 +5,25 @@
 //  dari SUPABASE_ACCESS_TOKEN (env OS) atau dari `.env` di akar repo (berkas
 //  itu di-ignore git). Cukup isi sekali per mesin.
 //
+//    node scripts/client.mjs doctor             periksa mesin siap onboarding
 //    node scripts/client.mjs new <slug> [--region ap-southeast-1] [--dry-run]
 //        Buat project Supabase baru, terapkan semua migrasi, deploy Edge
 //        Function, matikan "confirm email", simpan kredensial ke
 //        clients/<slug>/client.env. Satu perintah, tanpa klik dashboard.
+//        Bila terputus di tengah jalan, jalankan ulang: setup dilanjutkan.
 //    node scripts/client.mjs migrate <slug|--all> [--dry-run]
 //        Dorong migrasi + Edge Function terbaru ke satu / semua klien.
 //    node scripts/client.mjs build <slug> [--all-abi]
 //        APK rilis (arm64 secara bawaan) -> dist/<slug>/. Supabase URL + anon
 //        key di-bake lewat --dart-define dari clients/<slug>/client.env.
+//    node scripts/client.mjs web <slug> [--deploy]
+//        Versi web -> dist/<slug>/web/. Dengan --deploy: terbitkan ke Vercel
+//        sebagai project WEB_PROJECT (bawaan: <slug>) -> https://<slug>.vercel.app
 //    node scripts/client.mjs install <slug>     pasang APK ke HP via adb
 //    node scripts/client.mjs release <slug> [opsi terbit_update] --jalankan
 //        Terbitkan APK ke pembaruan otomatis (lihat docs/PEMBARUAN_OTOMATIS.md)
 //    node scripts/client.mjs list               daftar klien
+//    node scripts/client.mjs clean              hapus cache build & APK versi lama
 //
 //  Hanya SUPABASE_URL + SUPABASE_ANON_KEY yang boleh masuk APK. Password DB
 //  dan access token tetap di mesin ini.
@@ -25,9 +31,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
 import {
-  copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, rmSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const akar = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -92,6 +98,31 @@ export function argsAman(args) {
   return args
     .map((a, i) => (args[i - 1] === "--db-password" ? "***" : a))
     .filter((a) => !a.startsWith("--dart-define"));
+}
+
+const POLA_APK = /^masjid-(.+)-(\d+)\.(\d+)\.(\d+)_(\d+)-(armeabi-v7a|arm64-v8a|x86_64)\.apk$/;
+
+/** APK milik [slug] untuk satu ABI, urut dari versi terlama ke terbaru (angka, bukan abjad). */
+export function urutApk(daftar, slug, abi = "arm64-v8a") {
+  return daftar
+    .map((nama) => ({ nama, m: nama.match(POLA_APK) }))
+    .filter(({ m }) => m && m[1] === slug && m[6] === abi)
+    .sort((a, b) => {
+      for (const i of [2, 3, 4, 5]) if (a.m[i] !== b.m[i]) return Number(a.m[i]) - Number(b.m[i]);
+      return 0;
+    })
+    .map(({ nama }) => nama);
+}
+
+/** Semua APK [slug] kecuali versi terbaru per ABI. */
+export function apkLama(daftar, slug) {
+  return ["armeabi-v7a", "arm64-v8a", "x86_64"].flatMap((abi) => urutApk(daftar, slug, abi).slice(0, -1));
+}
+
+/** `storeFile` dari isi android/key.properties (escape Java properties dibuka). */
+export function storeFileDari(teks) {
+  const m = teks.match(/^\s*storeFile\s*[=:]\s*(.+?)\s*$/m);
+  return m ? m[1].replace(/\\(.)/g, "$1") : null;
 }
 
 export function parseArgs(argv) {
@@ -159,6 +190,46 @@ function cekAlat(...alat) {
   }
 }
 
+function versiPubspec() {
+  return (readFileSync(join(akar, "pubspec.yaml"), "utf8").match(/^version:\s*(\S+)/m) ?? [])[1] ?? "0";
+}
+
+/** null bila keystore rilis siap; selain itu penjelasan masalahnya. */
+function masalahKeystore() {
+  const f = join(akar, "android", "key.properties");
+  if (!existsSync(f)) return "android/key.properties tidak ada — APK rilis tidak akan ditandatangani.";
+  const store = storeFileDari(readFileSync(f, "utf8"));
+  if (!store) return "storeFile tidak ada di android/key.properties.";
+  // Gradle menyelesaikan path relatif dari android/app.
+  return existsSync(resolve(akar, "android", "app", store)) ? null : `Keystore tidak ditemukan: ${store}`;
+}
+
+const isiFolder = (dir) => (existsSync(dir) ? readdirSync(dir) : []);
+
+function hapusApkLama(slug) {
+  const dir = join(dirDist, slug);
+  for (const f of apkLama(isiFolder(dir), slug)) {
+    rmSync(join(dir, f), { force: true });
+    log(`APK lama dihapus: dist/${slug}/${f}`);
+  }
+}
+
+/** APK arm64 terbaru milik klien; harus sama versinya dengan pubspec bila [cocokPubspec]. */
+function apkKlien(slug, { cocokPubspec = false } = {}) {
+  const apk = urutApk(isiFolder(join(dirDist, slug)), slug).pop();
+  if (!apk) gagal(`Belum ada APK untuk ${slug}. Jalankan: node scripts/client.mjs build ${slug}`);
+  if (cocokPubspec && !apk.includes(`-${versiPubspec().replace("+", "_")}-`)) {
+    gagal(`APK terbaru (${apk}) tidak sama dengan versi pubspec ${versiPubspec()}. Jalankan "build ${slug}" dulu.`);
+  }
+  return join(dirDist, slug, apk);
+}
+
+function klienSiap(slug) {
+  const k = bacaKlien(slug);
+  if (k.SETUP_BELUM_SELESAI) gagal(`Setup "${slug}" belum selesai. Lanjutkan: node scripts/client.mjs new ${slug}`);
+  return k;
+}
+
 // ---------- perintah ----------
 
 async function apiSupabase(token, method, path, body) {
@@ -173,8 +244,8 @@ async function apiSupabase(token, method, path, body) {
 
 function migrasi(slug, { dry = false } = {}) {
   const k = bacaKlien(slug);
-  const ref = k.SUPABASE_PROJECT_REF ?? gagal(`SUPABASE_PROJECT_REF kosong untuk ${slug}`);
-  const pw = k.SUPABASE_DB_PASSWORD ?? gagal(`SUPABASE_DB_PASSWORD kosong untuk ${slug}`);
+  const ref = k.SUPABASE_PROJECT_REF || gagal(`SUPABASE_PROJECT_REF kosong untuk ${slug}`);
+  const pw = k.SUPABASE_DB_PASSWORD || gagal(`SUPABASE_DB_PASSWORD kosong untuk ${slug}`);
   const g = envGlobal();
   const env = { SUPABASE_DB_PASSWORD: pw, ...(g.SUPABASE_ACCESS_TOKEN ? { SUPABASE_ACCESS_TOKEN: g.SUPABASE_ACCESS_TOKEN } : {}) };
   log(`\n== ${slug} (${ref}) ==`);
@@ -185,13 +256,14 @@ function migrasi(slug, { dry = false } = {}) {
 
 async function klienBaru(slug, opt) {
   if (!validSlug(slug)) gagal("Pakai: node scripts/client.mjs new <slug>   (slug: huruf kecil/angka/-, mis. al-althaf)");
-  if (existsSync(berkasKlien(slug))) gagal(`Klien "${slug}" sudah ada (clients/${slug}/client.env).`);
+  const lama = existsSync(berkasKlien(slug)) ? bacaKlien(slug) : null;
+  if (lama && !lama.SETUP_BELUM_SELESAI) gagal(`Klien "${slug}" sudah ada (clients/${slug}/client.env).`);
   const g = envGlobal();
   const token = g.SUPABASE_ACCESS_TOKEN;
   const region = opt.region ?? g.SUPABASE_REGION ?? "ap-southeast-1";
   const nama = `app-kasi-masjid-${slug}`;
   if (opt["dry-run"]) {
-    log(`[uji coba] akan membuat project "${nama}" region ${region}; token ${token ? "ada" : "TIDAK ADA (isi SUPABASE_ACCESS_TOKEN di .env)"}.`);
+    log(`[uji coba] akan ${lama ? "melanjutkan setup" : "membuat project"} "${nama}" region ${region}; token ${token ? "ada" : "TIDAK ADA (isi SUPABASE_ACCESS_TOKEN di .env)"}.`);
     log("[uji coba] lalu: tunggu siap -> link -> db push -> deploy admin-users -> confirm-email off -> simpan clients/" + slug + "/client.env");
     return;
   }
@@ -199,32 +271,38 @@ async function klienBaru(slug, opt) {
   cekAlat("supabase");
   const env = { SUPABASE_ACCESS_TOKEN: token };
 
-  let org = opt.org ?? g.SUPABASE_ORG_ID;
-  if (!org) {
-    const r = jalankan("supabase", ["orgs", "list", "-o", "json"], { env, tangkap: true });
-    const orgs = JSON.parse(r.stdout || "[]");
-    if (orgs.length !== 1) gagal(`Ada ${orgs.length} organisasi; isi SUPABASE_ORG_ID di .env atau pakai --org <id>.`);
-    org = orgs[0].id;
-  }
+  // Password DB disimpan SEBELUM project dibuat, supaya tidak pernah hilang.
+  const data = { ...lama, SUPABASE_DB_PASSWORD: lama?.SUPABASE_DB_PASSWORD || genPassword(), SETUP_BELUM_SELESAI: "1" };
 
-  const pw = genPassword();
-  log(`Membuat project ${nama} (${region}) ...`);
-  const r = jalankan("supabase", ["projects", "create", nama, "--org-id", org, "--db-password", pw, "--region", region, "-o", "json"], { env, tangkap: true });
-  const ref = refDariOutput(r.stdout) ?? gagal(`Tidak bisa membaca ref project dari output:\n${r.stdout}`);
-  // Simpan SEGERA: password DB hanya diketahui sekarang.
-  const data = { SUPABASE_PROJECT_REF: ref, SUPABASE_URL: `https://${ref}.supabase.co`, SUPABASE_DB_PASSWORD: pw };
+  if (!data.SUPABASE_PROJECT_REF) {
+    let org = opt.org ?? g.SUPABASE_ORG_ID;
+    if (!org) {
+      const r = jalankan("supabase", ["orgs", "list", "-o", "json"], { env, tangkap: true });
+      const orgs = JSON.parse(r.stdout || "[]");
+      if (orgs.length !== 1) gagal(`Ada ${orgs.length} organisasi; isi SUPABASE_ORG_ID di .env atau pakai --org <id>.`);
+      org = orgs[0].id;
+    }
+    simpanKlien(slug, data);
+    log(`Membuat project ${nama} (${region}) ...`);
+    const r = jalankan("supabase", ["projects", "create", nama, "--org-id", org, "--db-password", data.SUPABASE_DB_PASSWORD, "--region", region, "-o", "json"], { env, tangkap: true });
+    const refBaru = refDariOutput(r.stdout) ?? gagal(`Tidak bisa membaca ref project. Cek dashboard; bila project sudah ada, isi SUPABASE_PROJECT_REF di clients/${slug}/client.env lalu ulangi.\n${r.stdout}`);
+    Object.assign(data, { SUPABASE_PROJECT_REF: refBaru });
+  }
+  const ref = data.SUPABASE_PROJECT_REF;
+  data.SUPABASE_URL ||= `https://${ref}.supabase.co`;
   simpanKlien(slug, data);
-  log(`Project ${ref} dibuat; kredensial disimpan di clients/${slug}/client.env`);
+  log(`Project ${ref}; kredensial disimpan di clients/${slug}/client.env`);
 
-  log("Menunggu project siap (bisa 1–3 menit) ...");
-  let anon = null;
-  for (let i = 0; i < 40 && !anon; i++) {
-    await new Promise((s) => setTimeout(s, 8000));
-    const k = jalankan("supabase", ["projects", "api-keys", "--project-ref", ref, "-o", "json"], { env, tangkap: true, boleh_gagal: true });
-    if (k.status === 0) { try { anon = anonKeyDari(JSON.parse(k.stdout)); } catch { /* belum siap */ } }
+  if (!data.SUPABASE_ANON_KEY) {
+    log("Menunggu project siap (bisa 1–3 menit) ...");
+    for (let i = 0; i < 40 && !data.SUPABASE_ANON_KEY; i++) {
+      await new Promise((s) => setTimeout(s, 8000));
+      const k = jalankan("supabase", ["projects", "api-keys", "--project-ref", ref, "-o", "json"], { env, tangkap: true, boleh_gagal: true });
+      if (k.status === 0) { try { const a = anonKeyDari(JSON.parse(k.stdout)); if (a) data.SUPABASE_ANON_KEY = a; } catch { /* belum siap */ } }
+    }
+    if (!data.SUPABASE_ANON_KEY) gagal(`Project ${ref} belum siap. Ulangi nanti: node scripts/client.mjs new ${slug}`);
+    simpanKlien(slug, data);
   }
-  if (!anon) gagal(`Project ${ref} belum siap / anon key tak terbaca. Ulangi nanti: node scripts/client.mjs migrate ${slug} (isi SUPABASE_ANON_KEY manual bila perlu).`);
-  simpanKlien(slug, { ...data, SUPABASE_ANON_KEY: anon });
 
   // Database baru butuh beberapa detik sebelum menerima koneksi.
   let ok = false;
@@ -236,20 +314,27 @@ async function klienBaru(slug, opt) {
     await apiSupabase(token, "PATCH", `/projects/${ref}/config/auth`, { mailer_autoconfirm: true });
     log("Auth: konfirmasi email dimatikan.");
   } catch (e) {
-    log(`PERINGATAN: gagal mematikan "Confirm email" otomatis (${e.message}). Matikan manual: Authentication > Providers > Email.`);
+    gagal(`Gagal mematikan "Confirm email" (${e.message}). Ulangi: node scripts/client.mjs new ${slug}`);
   }
-  log(`\nSelesai. Berikutnya:\n  node scripts/client.mjs build ${slug}\n  lalu buka app -> "Daftarkan Masjid Baru" untuk membuat admin pertama.`);
+  delete data.SETUP_BELUM_SELESAI;
+  simpanKlien(slug, data);
+  log(`\nSelesai. Berikutnya:\n  node scripts/client.mjs build ${slug}\n  lalu SEGERA buka app -> "Daftarkan Masjid Baru" untuk membuat admin pertama\n  (siapa pun yang mendaftar pertama menjadi admin).`);
 }
 
 function bangun(slug, opt) {
-  const k = bacaKlien(slug);
+  const k = klienSiap(slug);
   const defines = dartDefines({ UPDATE_REPO: envGlobal().UPDATE_REPO, ...k });
   cekAlat("flutter");
+  const masalah = masalahKeystore();
+  if (masalah) gagal(masalah);
+  // Flutter tidak membersihkan folder keluaran: APK sisa build klien LAIN bisa
+  // ikut tersalin ke dist/<slug>/ dengan backend yang salah. Hapus dulu.
+  for (const d of ["flutter-apk", "apk"]) rmSync(join(akar, "build", "app", "outputs", d), { recursive: true, force: true });
   if (!existsSync(join(akar, ".dart_tool", "package_config.json"))) jalankan("flutter", ["pub", "get"]);
   const abi = opt["all-abi"] ? [] : ["--target-platform", "android-arm64"];
   jalankan("flutter", ["build", "apk", "--release", "--split-per-abi", ...abi, ...defines]);
   const keluar = join(akar, "build", "app", "outputs", "flutter-apk");
-  const versi = (readFileSync(join(akar, "pubspec.yaml"), "utf8").match(/^version:\s*(\S+)/m) ?? [])[1] ?? "0";
+  const versi = versiPubspec();
   const tujuan = join(dirDist, slug);
   mkdirSync(tujuan, { recursive: true });
   for (const f of readdirSync(keluar).filter((n) => /^app-.*-release\.apk$/.test(n))) {
@@ -258,23 +343,107 @@ function bangun(slug, opt) {
     const sha = createHash("sha256").update(readFileSync(join(tujuan, nama))).digest("hex");
     log(`dist/${slug}/${nama}\n  sha256 ${sha}`);
   }
+  hapusApkLama(slug);
+}
+
+/** Konfigurasi Vercel untuk build web: berkas pemuat selalu dicek ulang agar versi baru langsung terpakai. */
+export function vercelConfig() {
+  return {
+    headers: [
+      { source: "/(index.html|flutter_service_worker.js|flutter_bootstrap.js|version.json|)", headers: [{ key: "Cache-Control", value: "no-cache" }] },
+    ],
+  };
+}
+
+function bangunWeb(slug, opt) {
+  const k = klienSiap(slug);
+  const defines = dartDefines(k);
+  cekAlat("flutter");
+  jalankan("flutter", ["build", "web", "--release", "--no-wasm-dry-run", ...defines]);
+  const tujuan = join(dirDist, slug, "web");
+  rmSync(tujuan, { recursive: true, force: true });
+  cpSync(join(akar, "build", "web"), tujuan, { recursive: true });
+  writeFileSync(join(tujuan, "vercel.json"), JSON.stringify(vercelConfig(), null, 2) + "\n");
+  log(`dist/${slug}/web siap.`);
+  if (!opt.deploy) return;
+  cekAlat("vercel");
+  const proyek = k.WEB_PROJECT || slug;
+  // Tim Vercel (WEB_SCOPE di client.env, atau VERCEL_SCOPE di .env): wajib bila
+  // akun punya tim, karena CLI non-interaktif tidak memilih tim sendiri dan
+  // folder web dibuat ulang tiap build (tautan .vercel lama ikut terhapus).
+  const scope = k.WEB_SCOPE || envGlobal().VERCEL_SCOPE;
+  const sc = scope ? ["--scope", scope] : [];
+  jalankan("vercel", ["link", "--yes", "--project", proyek, "--cwd", tujuan, ...sc]);
+  jalankan("vercel", ["deploy", "--prod", "--yes", "--cwd", tujuan, ...sc]);
+  log(`Terbit: https://${proyek}.vercel.app`);
 }
 
 function pasang(slug) {
   bacaKlien(slug);
-  const dir = join(dirDist, slug);
-  const apk = existsSync(dir) ? readdirSync(dir).filter((n) => /arm64.*\.apk$/.test(n)).sort().pop() : null;
-  if (!apk) gagal(`Belum ada APK untuk ${slug}. Jalankan: node scripts/client.mjs build ${slug}`);
+  const apk = apkKlien(slug);
   cekAlat("adb");
-  jalankan("adb", ["install", "-r", join(dir, apk)]);
+  jalankan("adb", ["install", "-r", apk]);
 }
 
 function terbit(slug, sisa) {
-  const k = bacaKlien(slug);
-  const g = envGlobal();
+  const k = klienSiap(slug);
+  const repo = k.UPDATE_REPO || envGlobal().UPDATE_REPO;
+  const apk = sisa.includes("--tarik") || sisa.includes("--apk") ? [] : ["--apk", apkKlien(slug, { cocokPubspec: true })];
   jalankan("node", [join("scripts", "terbit_update.mjs"), "--klien", k.SUPABASE_PROJECT_REF,
-    "--apk", join(dirDist, slug, (existsSync(join(dirDist, slug)) ? readdirSync(join(dirDist, slug)) : []).filter((n) => /arm64.*\.apk$/.test(n)).sort().pop() ?? gagal("Belum ada APK; build dulu.")),
-    ...(k.UPDATE_REPO || g.UPDATE_REPO ? ["--repo", k.UPDATE_REPO || g.UPDATE_REPO] : []), ...sisa]);
+    ...apk, ...(repo ? ["--repo", repo] : []), ...sisa]);
+}
+
+function migrasiBanyak(target, opt) {
+  const gagalKlien = [];
+  for (const s of target) {
+    if (opt.all && bacaKlien(s).SETUP_BELUM_SELESAI) { log(`\n== ${s} dilewati: setup belum selesai (jalankan "new ${s}") ==`); continue; }
+    try { migrasi(s, { dry: !!opt["dry-run"] }); }
+    catch (e) { if (!opt.all) throw e; log(`[GAGAL] ${s}: ${e.message}`); gagalKlien.push(s); }
+  }
+  if (gagalKlien.length) gagal(`Migrasi gagal untuk: ${gagalKlien.join(", ")}. Klien lain sudah diproses.`);
+}
+
+async function doctor() {
+  let bermasalah = 0;
+  const cek = (ok, teks, wajib = true) => {
+    log(`${ok ? "[ok]  " : wajib ? "[GAGAL]" : "[info]"} ${teks}`);
+    if (!ok && wajib) bermasalah++;
+  };
+  const ada = (a) => spawnSync(WIN ? "where" : "which", [a], { stdio: "ignore", shell: WIN }).status === 0;
+  cek(Number(process.versions.node.split(".")[0]) >= 18, `Node ${process.versions.node} (minimal 18)`);
+  for (const a of ["flutter", "supabase"]) cek(ada(a), `${a} di PATH`);
+  for (const [a, guna] of [["adb", "install"], ["vercel", "web --deploy"]]) cek(ada(a), `${a} di PATH (untuk "${guna}")`, false);
+
+  const g = envGlobal();
+  cek(!!g.SUPABASE_ACCESS_TOKEN, "SUPABASE_ACCESS_TOKEN tersimpan di .env");
+  if (g.SUPABASE_ACCESS_TOKEN) {
+    try {
+      const orgs = await apiSupabase(g.SUPABASE_ACCESS_TOKEN, "GET", "/organizations");
+      cek(true, "Token Supabase masih berlaku");
+      cek(orgs.length === 1 || !!g.SUPABASE_ORG_ID, `Organisasi: ${orgs.length} (bila lebih dari 1, isi SUPABASE_ORG_ID)`);
+    } catch (e) { cek(false, `Token Supabase ditolak / tidak terhubung: ${e.message}`); }
+  }
+  const masalah = masalahKeystore();
+  cek(!masalah, masalah ?? "Keystore rilis ditemukan");
+
+  for (const s of daftarKlien()) {
+    const k = bacaKlien(s);
+    const kurang = ["SUPABASE_PROJECT_REF", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_DB_PASSWORD"].filter((x) => !k[x]);
+    cek(!kurang.length && !k.SETUP_BELUM_SELESAI, `Klien ${s}: ${kurang.length ? "kurang " + kurang.join(", ") : k.SETUP_BELUM_SELESAI ? "setup belum selesai" : "lengkap"}`);
+  }
+  log("\nCadangkan di luar laptop ini: folder clients/, berkas .env, android/key.properties, dan keystore.");
+  if (bermasalah) gagal(`${bermasalah} masalah perlu diperbaiki.`);
+}
+
+function bersihkan() {
+  for (const d of ["build", join(".dart_tool", "flutter_build"), join("android", ".gradle"), join("android", ".kotlin")]) {
+    rmSync(join(akar, d), { recursive: true, force: true });
+  }
+  for (const s of isiFolder(dirDist)) {
+    rmSync(join(dirDist, s, "web"), { recursive: true, force: true });
+    hapusApkLama(s);
+  }
+  log("Bersih. APK versi terbaru per klien tetap ada di dist/.");
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -282,13 +451,15 @@ export async function main(argv = process.argv.slice(2)) {
   const { pos, opt } = parseArgs(rest);
   switch (cmd) {
     case "new": return klienBaru(pos[0], opt);
+    case "doctor": return doctor();
+    case "clean": return bersihkan();
     case "migrate": {
       const target = opt.all ? daftarKlien() : [pos[0] ?? gagal("Pakai: migrate <slug> | --all")];
       if (!target.length) gagal("Belum ada klien.");
-      for (const s of target) migrasi(s, { dry: !!opt["dry-run"] });
-      return;
+      return migrasiBanyak(target, opt);
     }
     case "build": return bangun(pos[0] ?? gagal("Pakai: build <slug>"), opt);
+    case "web": return bangunWeb(pos[0] ?? gagal("Pakai: web <slug> [--deploy]"), opt);
     case "install": return pasang(pos[0] ?? gagal("Pakai: install <slug>"));
     case "release": return terbit(pos[0] ?? gagal("Pakai: release <slug> ..."), rest.slice(1));
     case "list": {
@@ -297,7 +468,10 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     default:
-      log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 26).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+      for (const l of readFileSync(fileURLToPath(import.meta.url), "utf8").split(/\r?\n/)) {
+        if (!l.startsWith("//")) break;
+        log(l.replace(/^\/\/ ?/, ""));
+      }
   }
 }
 

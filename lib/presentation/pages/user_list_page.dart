@@ -8,6 +8,9 @@ import 'package:masjid_app/domain/entities/transaction.dart' as domain_status;
 import 'package:masjid_app/domain/entities/user.dart';
 import 'package:masjid_app/domain/repositories/user_repository.dart';
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
+import 'package:masjid_app/presentation/utils/session.dart';
+import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/app_layout.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
 import 'package:uuid/uuid.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -22,6 +25,9 @@ class UserListPage extends StatefulWidget {
 class _UserListPageState extends State<UserListPage> {
   final _userRepository = GetIt.I<UserRepository>();
   final _authLocalDatasource = GetIt.I<AuthLocalDatasource>();
+
+  // Not built inside build(): that would resubscribe on every rebuild.
+  late Stream<List<UserEntity>> _users = _userRepository.watchUsers();
 
   /// Role of the signed-in user operating this screen.
   UserRole? _actorRole() {
@@ -53,17 +59,6 @@ class _UserListPageState extends State<UserListPage> {
   bool _canManage(UserEntity user, {bool? actorIsAdmin}) =>
       user.role != 'admin' || (actorIsAdmin ?? _actorIsAdmin);
 
-  List<DropdownMenuItem<String>> _roleItems({required bool includeAdmin}) {
-    return [
-      if (includeAdmin)
-        const DropdownMenuItem(value: 'admin', child: Text('Admin')),
-      const DropdownMenuItem(value: 'ketua', child: Text('Ketua')),
-      const DropdownMenuItem(value: 'bendahara', child: Text('Bendahara')),
-      const DropdownMenuItem(value: 'sekretaris', child: Text('Sekretaris')),
-      const DropdownMenuItem(value: 'viewer', child: Text('Viewer')),
-    ];
-  }
-
   AdminUserService _adminUserService() {
     try {
       return AdminUserService(Supabase.instance.client);
@@ -75,229 +70,254 @@ class _UserListPageState extends State<UserListPage> {
   @override
   Widget build(BuildContext context) {
     return BlocBuilder<AuthBloc, AuthState>(
+      buildWhen: isSettledAuthState,
       builder: (context, authState) {
-        final isAdmin =
-            (authState is Authenticated && authState.role.canManageSettings) ||
-            (authState is AuthOffline && authState.role.canManageSettings);
-        final UserRole? actorRole = authState is Authenticated
-            ? authState.role
-            : authState is AuthOffline
-            ? authState.role
-            : null;
-
-        if (!isAdmin) {
-          return Scaffold(
-            appBar: AppBar(title: const Text('Manajemen Pengguna')),
-            body: const Center(child: Text('Akses ditolak')),
-          );
-        }
-
-        return Scaffold(
-          appBar: AppBar(title: const Text('Manajemen Pengguna')),
-          body: StreamBuilder<List<UserEntity>>(
-            stream: _userRepository.watchUsers(),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: CircularProgressIndicator());
+        final role = sessionOf(authState)?.role;
+        final allowed = role?.canManageSettings ?? false;
+        final expanded = AppSize.of(context).isExpanded;
+        void add() => _openForm();
+        return StreamBuilder<List<UserEntity>>(
+          stream: allowed ? _users : null,
+          builder: (context, snapshot) => AppPage(
+            title: 'Pengguna',
+            subtitle: 'Pengurus yang bisa masuk ke aplikasi',
+            backTo: '/settings',
+            showBack: !expanded,
+            actions: [
+              if (allowed)
+                FilledButton.icon(
+                  onPressed: add,
+                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 20),
+                  label: const Text('Tambah pengguna'),
+                ),
+            ],
+            fab: allowed
+                ? FloatingActionButton.extended(
+                    onPressed: add,
+                    icon: const Icon(Icons.person_add_alt_1_rounded),
+                    label: const Text('Pengguna'),
+                  )
+                : null,
+            slivers: (context, width) {
+              if (!allowed) {
+                return [
+                  sliverFill(
+                    const AppEmptyState(
+                      icon: Icons.lock_outline_rounded,
+                      title: 'Akses ditolak',
+                      message: 'Hanya admin dan ketua yang bisa membuka ini.',
+                    ),
+                  ),
+                ];
               }
               if (snapshot.hasError) {
-                return Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.error_outline,
-                        size: 48,
-                        color: AppColors.danger,
-                      ),
-                      const SizedBox(height: 12),
-                      const Text('Gagal memuat data pengguna'),
-                      const SizedBox(height: 8),
-                      FilledButton.tonal(
-                        onPressed: () => setState(() {}),
-                        child: const Text('Coba Lagi'),
-                      ),
-                    ],
+                return [
+                  sliverFill(
+                    AppErrorState(
+                      title: 'Pengguna belum bisa dimuat',
+                      onRetry: () =>
+                          setState(() => _users = _userRepository.watchUsers()),
+                    ),
                   ),
-                );
+                ];
               }
-
-              final users = snapshot.data ?? [];
-
+              final users = snapshot.data;
+              if (users == null) return [sliverBox(const AppSkeleton())];
               if (users.isEmpty) {
-                return const Center(
-                  child: Text('Tidak ada pengguna ditemukan'),
-                );
+                return [
+                  sliverFill(
+                    const AppEmptyState(
+                      icon: Icons.group_outlined,
+                      title: 'Belum ada pengguna',
+                      message:
+                          'Daftar pengurus tampil setelah data tersinkron.',
+                    ),
+                  ),
+                ];
               }
-
-              return ListView.builder(
-                itemCount: users.length,
-                itemBuilder: (context, index) {
-                  final user = users[index];
-                  return _buildUserTile(
-                    user,
-                    actorIsAdmin: actorRole == UserRole.admin,
-                  );
-                },
-              );
+              final isAdmin = role == UserRole.admin;
+              return [
+                if (width >= kTableWidth)
+                  _table(users, isAdmin)
+                else
+                  _list(users, isAdmin),
+              ];
             },
-          ),
-          floatingActionButton: FloatingActionButton(
-            onPressed: _showAddUserDialog,
-            child: const Icon(Icons.add),
           ),
         );
       },
     );
   }
 
-  void _showAddUserDialog() {
-    final nameController = TextEditingController();
-    final usernameController = TextEditingController();
-    final emailController = TextEditingController();
-    final passwordController = TextEditingController();
-    String selectedRole = 'viewer';
-    bool obscurePassword = true;
-    final formKey = GlobalKey<FormState>();
-    final canGrantAdmin = _actorIsAdmin;
+  static String _nameOf(UserEntity user) {
+    final name = user.fullName?.trim() ?? '';
+    return name.isEmpty ? 'Tanpa nama' : name;
+  }
 
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Tambah Pengguna Baru'),
-        content: StatefulBuilder(
-          builder: (context, setState) {
-            return SingleChildScrollView(
-              child: Form(
-                key: formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextFormField(
-                      controller: nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Nama Lengkap',
-                      ),
-                      textInputAction: TextInputAction.next,
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return 'Nama wajib diisi';
-                        }
-                        if (value.trim().length < 3) {
-                          return 'Nama minimal 3 karakter';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    TextFormField(
-                      controller: usernameController,
-                      decoration: const InputDecoration(labelText: 'Username'),
-                      textInputAction: TextInputAction.next,
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return 'Username wajib diisi';
-                        }
-                        if (value.trim().length < 3) {
-                          return 'Username minimal 3 karakter';
-                        }
-                        if (!RegExp(
-                          r'^[a-zA-Z0-9_]+$',
-                        ).hasMatch(value.trim())) {
-                          return 'Username hanya huruf, angka, underscore';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    TextFormField(
-                      controller: emailController,
-                      decoration: const InputDecoration(labelText: 'Email'),
-                      keyboardType: TextInputType.emailAddress,
-                      textInputAction: TextInputAction.next,
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return 'Email wajib diisi';
-                        }
-                        if (!RegExp(
-                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-                        ).hasMatch(value.trim())) {
-                          return 'Format email tidak valid';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    TextFormField(
-                      controller: passwordController,
-                      decoration: InputDecoration(
-                        labelText: 'Password',
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            obscurePassword
-                                ? Icons.visibility
-                                : Icons.visibility_off,
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              obscurePassword = !obscurePassword;
-                            });
-                          },
-                        ),
-                      ),
-                      obscureText: obscurePassword,
-                      textInputAction: TextInputAction.done,
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Password wajib diisi';
-                        }
-                        if (value.length < 6) {
-                          return 'Password minimal 6 karakter';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(
-                      key: ValueKey(selectedRole),
-                      initialValue: selectedRole,
-                      decoration: const InputDecoration(labelText: 'Role'),
-                      items: _roleItems(includeAdmin: canGrantAdmin),
-                      onChanged: (value) {
-                        if (value != null) {
-                          setState(() => selectedRole = value);
-                        }
-                      },
-                    ),
-                  ],
+  static AppBadge _roleBadge(UserEntity user) => AppBadge(
+    roleLabel(user.role),
+    tone: user.role == 'admin' ? AppTone.ok : AppTone.neutral,
+  );
+
+  Widget _list(List<UserEntity> users, bool isAdmin) => SliverList.builder(
+    itemCount: users.length,
+    itemBuilder: (context, index) {
+      final user = users[index];
+      return AppCardRow(
+        first: index == 0,
+        last: index == users.length - 1,
+        minHeight: 72,
+        onTap: _canManage(user, actorIsAdmin: isAdmin)
+            ? () => _openForm(user)
+            : null,
+        child: Row(
+          children: [
+            AppAvatar(_nameOf(user), size: 44),
+            const SizedBox(width: 12),
+            Expanded(
+              child: AppRowText(
+                _nameOf(user),
+                suffix: _isSelf(user) ? '(Anda)' : null,
+                subtitle: user.email,
+                subtitleLines: 1,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                _roleBadge(user),
+                if (user.syncStatus != 0) ...[
+                  const SizedBox(height: 4),
+                  const AppPendingBadge(),
+                ],
+              ],
+            ),
+          ],
+        ),
+      );
+    },
+  );
+
+  Widget _table(List<UserEntity> users, bool isAdmin) {
+    void Function()? open(UserEntity user) =>
+        _canManage(user, actorIsAdmin: isAdmin) ? () => _openForm(user) : null;
+    return AppTableSliver(
+      columns: const [
+        AppColumn('Nama', flex: 38),
+        AppColumn('Peran', flex: 20),
+        AppColumn('Bisa mengelola', flex: 30),
+        AppColumn('Tindakan', flex: 12, end: true),
+      ],
+      rowPadding: 10,
+      rowCount: users.length,
+      cells: (context, index) {
+        final user = users[index];
+        final edit = open(user);
+        return [
+          Row(
+            children: [
+              AppAvatar(_nameOf(user)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: AppRowText(
+                  _nameOf(user),
+                  titleSize: 15,
+                  suffix: _isSelf(user) ? '(Anda)' : null,
+                  subtitle: user.email,
+                  subtitleLines: 1,
                 ),
               ),
-            );
+            ],
+          ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              _roleBadge(user),
+              if (user.syncStatus != 0) const AppPendingBadge(),
+            ],
+          ),
+          AppCell(roleAccess(user.role)),
+          if (edit == null)
+            const Tooltip(
+              message: 'Hanya admin yang bisa mengubah akun admin',
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: Icon(
+                  Icons.lock_outline_rounded,
+                  size: 20,
+                  color: AppColors.muted,
+                ),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: 'Ubah ${_nameOf(user)}',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: edit,
+            ),
+        ];
+      },
+    );
+  }
+
+  Future<void> _openForm([UserEntity? user]) async {
+    final form = GlobalKey<_UserFormState>();
+    // Changing your own role from here would let a ketua/admin demote (or lock
+    // out) themselves by accident; the role is read-only for self.
+    final isSelf = user != null && _isSelf(user);
+    final result = await showAppOverlay<_UserFormResult>(
+      context,
+      title: user == null ? 'Tambah pengguna' : 'Ubah pengguna',
+      maxWidth: 620,
+      body: (_) => _UserForm(
+        key: form,
+        user: user,
+        isSelf: isSelf,
+        // Keep the current value selectable even if the actor may not grant it.
+        includeAdmin: _actorIsAdmin || user?.role == 'admin',
+      ),
+      footer: (overlay) => AppOverlayActions(
+        secondary: user != null && !isSelf
+            ? AppDeleteButton(
+                onPressed: () {
+                  Navigator.of(overlay).pop();
+                  _confirmDeleteUser(user);
+                },
+              )
+            : OutlinedButton(
+                onPressed: () => Navigator.of(overlay).pop(),
+                child: const Text('Batal'),
+              ),
+        primary: FilledButton(
+          onPressed: () {
+            final result = form.currentState!.validated();
+            if (result != null) Navigator.of(overlay).pop(result);
           },
+          child: Text(user == null ? 'Simpan pengguna' : 'Simpan perubahan'),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              if (formKey.currentState!.validate()) {
-                Navigator.pop(ctx);
-                _addNewUser(
-                  nameController.text,
-                  usernameController.text,
-                  emailController.text,
-                  selectedRole,
-                  passwordController.text,
-                );
-              }
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
       ),
     );
+    if (result == null || !mounted) return;
+    if (user == null) {
+      await _addNewUser(
+        result.name,
+        result.username,
+        result.email,
+        result.role,
+        result.password,
+      );
+    } else {
+      await _updateUserFull(
+        user,
+        result.name,
+        result.username,
+        result.email,
+        isSelf ? user.role : result.role,
+        result.password,
+      );
+    }
   }
 
   Future<void> _addNewUser(
@@ -394,8 +414,8 @@ class _UserListPageState extends State<UserListPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Offline: User dibuat lokal dan akan disinkronkan saat online. '
-              'Password hanya tersimpan di perangkat ini.',
+              'Offline: pengguna disimpan di perangkat ini dan dikirim saat '
+              'online. Kata sandi hanya tersimpan di perangkat ini.',
             ),
           ),
         );
@@ -437,8 +457,8 @@ class _UserListPageState extends State<UserListPage> {
           SnackBar(
             content: Text(
               savedOffline
-                  ? 'Pengguna berhasil ditambahkan (Lokal)'
-                  : 'Pengguna berhasil ditambahkan',
+                  ? 'Pengguna ditambahkan, menunggu dikirim'
+                  : 'Pengguna ditambahkan',
             ),
           ),
         );
@@ -452,82 +472,7 @@ class _UserListPageState extends State<UserListPage> {
     }
   }
 
-  Widget _buildUserTile(UserEntity user, {required bool actorIsAdmin}) {
-    final String currentRole = user.role;
-    final String name = user.fullName ?? 'Tanpa Nama';
-    final String email = user.email;
-
-    return ListTile(
-      leading: CircleAvatar(
-        child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?'),
-      ),
-      title: Text(name),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(email),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              Chip(
-                label: Text(
-                  currentRole.toUpperCase(),
-                  style: const TextStyle(fontSize: 10),
-                ),
-                backgroundColor: _getRoleColor(
-                  currentRole,
-                ).withValues(alpha: 0.2),
-                labelStyle: TextStyle(color: _getRoleColor(currentRole)),
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-              ),
-              if (user.syncStatus != 0) ...[
-                const SizedBox(width: 8),
-                const Icon(Icons.sync, size: 14, color: Colors.grey),
-              ],
-            ],
-          ),
-        ],
-      ),
-      trailing: !_canManage(user, actorIsAdmin: actorIsAdmin)
-          ? null
-          : PopupMenuButton<String>(
-              onSelected: (value) {
-                if (value == 'edit') {
-                  _showRoleDialog(user);
-                } else if (value == 'delete') {
-                  _confirmDeleteUser(user);
-                }
-              },
-              itemBuilder: (BuildContext context) {
-                return [
-                  const PopupMenuItem(
-                    value: 'edit',
-                    child: Row(
-                      children: [
-                        Icon(Icons.edit, color: Colors.blue),
-                        SizedBox(width: 8),
-                        Text('Edit User'),
-                      ],
-                    ),
-                  ),
-                  const PopupMenuItem(
-                    value: 'delete',
-                    child: Row(
-                      children: [
-                        Icon(Icons.delete, color: Colors.red),
-                        SizedBox(width: 8),
-                        Text('Hapus User'),
-                      ],
-                    ),
-                  ),
-                ];
-              },
-            ),
-    );
-  }
-
-  void _confirmDeleteUser(UserEntity user) {
+  Future<void> _confirmDeleteUser(UserEntity user) async {
     final authState = context.read<AuthBloc>().state;
     String? currentUserId;
     if (authState is Authenticated) {
@@ -554,28 +499,16 @@ class _UserListPageState extends State<UserListPage> {
       return;
     }
 
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Hapus Pengguna?'),
-        content: Text(
-          'Apakah Anda yakin ingin menghapus pengguna ${user.fullName ?? user.email}?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _deleteUser(user);
-            },
-            child: const Text('Hapus', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
+    final confirmed = await showAppConfirm(
+      context,
+      title: 'Hapus pengguna ini?',
+      message:
+          '${user.fullName ?? user.email} tidak bisa lagi masuk ke aplikasi. '
+          'Tindakan ini tidak bisa dibatalkan.',
+      confirmLabel: 'Hapus pengguna',
+      icon: Icons.delete_outline_rounded,
     );
+    if (confirmed) await _deleteUser(user);
   }
 
   Future<void> _deleteUser(UserEntity user) async {
@@ -594,185 +527,6 @@ class _UserListPageState extends State<UserListPage> {
         ).showSnackBar(SnackBar(content: Text('Gagal menghapus pengguna: $e')));
       }
     }
-  }
-
-  Color _getRoleColor(String role) {
-    switch (role) {
-      case 'admin':
-        return Colors.red;
-      case 'ketua':
-        return Colors.purple;
-      case 'bendahara':
-        return Colors.green;
-      case 'sekretaris':
-        return Colors.blue;
-      default:
-        return Colors.grey;
-    }
-  }
-
-  void _showRoleDialog(UserEntity user) {
-    final nameController = TextEditingController(text: user.fullName);
-    final usernameController = TextEditingController(text: user.username);
-    final emailController = TextEditingController(text: user.email);
-    final passwordController = TextEditingController();
-    String selectedRole = user.role;
-    bool obscurePassword = true;
-    final formKey = GlobalKey<FormState>();
-    // Changing your own role from here would let a ketua/admin demote (or
-    // lock out) themselves by accident; the role field is read-only for self.
-    final isSelf = _isSelf(user);
-    final canGrantAdmin = _actorIsAdmin;
-    // Keep the current value selectable even if the actor may not grant it.
-    final roleItems = _roleItems(
-      includeAdmin: canGrantAdmin || user.role == 'admin',
-    );
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Edit User: ${user.fullName ?? user.email}'),
-        content: StatefulBuilder(
-          builder: (context, setState) {
-            return SingleChildScrollView(
-              child: Form(
-                key: formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextFormField(
-                      controller: nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Nama Lengkap',
-                      ),
-                      textInputAction: TextInputAction.next,
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return 'Nama wajib diisi';
-                        }
-                        if (value.trim().length < 3) {
-                          return 'Nama minimal 3 karakter';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    TextFormField(
-                      controller: usernameController,
-                      decoration: const InputDecoration(labelText: 'Username'),
-                      textInputAction: TextInputAction.next,
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return 'Username wajib diisi';
-                        }
-                        if (value.trim().length < 3) {
-                          return 'Username minimal 3 karakter';
-                        }
-                        if (!RegExp(
-                          r'^[a-zA-Z0-9_]+$',
-                        ).hasMatch(value.trim())) {
-                          return 'Username hanya huruf, angka, underscore';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    TextFormField(
-                      controller: emailController,
-                      decoration: const InputDecoration(labelText: 'Email'),
-                      keyboardType: TextInputType.emailAddress,
-                      textInputAction: TextInputAction.next,
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return 'Email wajib diisi';
-                        }
-                        if (!RegExp(
-                          r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-                        ).hasMatch(value.trim())) {
-                          return 'Format email tidak valid';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    TextFormField(
-                      controller: passwordController,
-                      decoration: InputDecoration(
-                        labelText: 'Password Baru (Opsional)',
-                        helperText: 'Kosongkan jika tidak ingin mengubah',
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            obscurePassword
-                                ? Icons.visibility
-                                : Icons.visibility_off,
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              obscurePassword = !obscurePassword;
-                            });
-                          },
-                        ),
-                      ),
-                      obscureText: obscurePassword,
-                      textInputAction: TextInputAction.done,
-                      validator: (value) {
-                        if (value != null &&
-                            value.isNotEmpty &&
-                            value.length < 6) {
-                          return 'Password minimal 6 karakter';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(
-                      key: ValueKey(selectedRole),
-                      initialValue: selectedRole,
-                      decoration: InputDecoration(
-                        labelText: 'Role',
-                        helperText: isSelf
-                            ? 'Anda tidak dapat mengubah role akun sendiri'
-                            : null,
-                      ),
-                      items: roleItems,
-                      onChanged: isSelf
-                          ? null
-                          : (value) {
-                              if (value != null) {
-                                setState(() => selectedRole = value);
-                              }
-                            },
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              if (formKey.currentState!.validate()) {
-                Navigator.pop(ctx);
-                _updateUserFull(
-                  user,
-                  nameController.text,
-                  usernameController.text,
-                  emailController.text,
-                  isSelf ? user.role : selectedRole,
-                  passwordController.text,
-                );
-              }
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
-      ),
-    );
   }
 
   Future<void> _updateUserFull(
@@ -798,7 +552,7 @@ class _UserListPageState extends State<UserListPage> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Anda tidak dapat mengubah role akun sendiri'),
+              content: Text('Anda tidak dapat mengubah peran akun sendiri'),
             ),
           );
         }
@@ -855,21 +609,26 @@ class _UserListPageState extends State<UserListPage> {
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
-                    content: Text('User baru berhasil disinkronkan ke server'),
+                    content: Text('Pengguna baru sudah terkirim ke server'),
                   ),
                 );
               }
               return;
             }
-            if (!result.isNetworkFailure && mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'Server menolak membuat user: '
-                    '${result.message ?? 'tidak diketahui'}',
+            if (!result.isNetworkFailure) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Server menolak pengguna ini: '
+                      '${result.message ?? 'tidak diketahui'}',
+                    ),
                   ),
-                ),
-              );
+                );
+              }
+              // A definite refusal: saving locally would report success and
+              // then fail the same way on every sync.
+              return;
             }
           } catch (e) {
             debugPrint('Gagal create user online saat edit: $e');
@@ -885,9 +644,7 @@ class _UserListPageState extends State<UserListPage> {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
-                content: Text(
-                  'Ganti password hanya bisa dilakukan saat online',
-                ),
+                content: Text('Ganti kata sandi perlu koneksi internet'),
               ),
             );
           }
@@ -908,7 +665,7 @@ class _UserListPageState extends State<UserListPage> {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Gagal update password online: ${result.message}',
+                    'Gagal mengganti kata sandi: ${result.message}',
                   ),
                 ),
               );
@@ -920,7 +677,7 @@ class _UserListPageState extends State<UserListPage> {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
                 content: Text(
-                  'Update password user lokal belum didukung (Hapus & Buat Baru)',
+                  'Kata sandi pengguna ini belum bisa diganti. Hapus lalu buat baru.',
                 ),
               ),
             );
@@ -949,15 +706,186 @@ class _UserListPageState extends State<UserListPage> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('User berhasil diperbarui')),
+          const SnackBar(content: Text('Perubahan pengguna disimpan')),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('Gagal update user: $e')));
+        ).showSnackBar(SnackBar(content: Text('Gagal mengubah pengguna: $e')));
       }
     }
+  }
+}
+
+typedef _UserFormResult = ({
+  String name,
+  String username,
+  String email,
+  String role,
+  String password,
+});
+
+class _UserForm extends StatefulWidget {
+  const _UserForm({
+    super.key,
+    required this.user,
+    required this.isSelf,
+    required this.includeAdmin,
+  });
+
+  final UserEntity? user;
+  final bool isSelf;
+  final bool includeAdmin;
+
+  @override
+  State<_UserForm> createState() => _UserFormState();
+}
+
+class _UserFormState extends State<_UserForm> {
+  final _formKey = GlobalKey<FormState>();
+  late final _name = TextEditingController(text: widget.user?.fullName);
+  late final _username = TextEditingController(text: widget.user?.username);
+  late final _email = TextEditingController(text: widget.user?.email);
+  final _password = TextEditingController();
+  late String _role = widget.user?.role ?? 'viewer';
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _username.dispose();
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  _UserFormResult? validated() => !validateForm(_formKey)
+      ? null
+      : (
+          name: _name.text.trim(),
+          username: _username.text,
+          email: _email.text.trim().toLowerCase(),
+          role: _role,
+          password: _password.text,
+        );
+
+  String get _roleHelp {
+    if (widget.isSelf) return 'Peran akun sendiri tidak bisa diubah.';
+    return switch (_role) {
+      'admin' => 'Admin punya akses penuh, termasuk mengatur admin lain.',
+      'viewer' => 'Viewer hanya bisa melihat data.',
+      _ =>
+        '${roleLabel(_role)} bisa mengelola '
+            '${roleAccess(_role).toLowerCase()}.',
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final editing = widget.user != null;
+    return Form(
+      key: _formKey,
+      child: AppStack(
+        gap: 18,
+        children: [
+          AppTextField(
+            label: 'Nama lengkap',
+            controller: _name,
+            icon: Icons.person_outline_rounded,
+            textCapitalization: TextCapitalization.words,
+            textInputAction: TextInputAction.next,
+            validator: (value) {
+              final name = (value ?? '').trim();
+              if (name.isEmpty) return 'Nama wajib diisi';
+              if (name.length < 3) return 'Nama minimal 3 karakter';
+              return null;
+            },
+          ),
+          LayoutBuilder(
+            builder: (context, constraints) => AppColumns(
+              width: constraints.maxWidth,
+              breakpoint: 460,
+              gap: constraints.maxWidth < 460 ? 18 : 14,
+              left: [
+                AppTextField(
+                  label: 'Username',
+                  controller: _username,
+                  hint: 'siti_aminah',
+                  textInputAction: TextInputAction.next,
+                  validator: (value) {
+                    final username = (value ?? '').trim();
+                    if (username.isEmpty) return 'Username wajib diisi';
+                    if (username.length < 3) {
+                      return 'Username minimal 3 karakter';
+                    }
+                    if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(username)) {
+                      return 'Hanya huruf, angka, dan garis bawah';
+                    }
+                    return null;
+                  },
+                ),
+              ],
+              right: [
+                AppTextField(
+                  label: 'Email',
+                  controller: _email,
+                  hint: 'nama@email.com',
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  validator: (value) {
+                    final email = (value ?? '').trim();
+                    if (email.isEmpty) return 'Email wajib diisi';
+                    if (!RegExp(
+                      r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                    ).hasMatch(email)) {
+                      return 'Format email tidak valid';
+                    }
+                    return null;
+                  },
+                ),
+              ],
+            ),
+          ),
+          AppTextField(
+            label: editing ? 'Kata sandi baru' : 'Kata sandi awal',
+            optional: editing,
+            controller: _password,
+            password: true,
+            icon: Icons.lock_outline_rounded,
+            help: editing
+                ? 'Kosongkan jika tidak ingin mengganti'
+                : 'Minimal 6 karakter',
+            textInputAction: TextInputAction.done,
+            validator: (value) {
+              final password = value ?? '';
+              if (password.isEmpty) {
+                return editing ? null : 'Kata sandi wajib diisi';
+              }
+              if (password.length < 6) return 'Kata sandi minimal 6 karakter';
+              return null;
+            },
+          ),
+          AppChipsField<String>(
+            label: 'Peran',
+            options: [
+              for (final role in [
+                'bendahara',
+                'sekretaris',
+                'ketua',
+                'viewer',
+                if (widget.includeAdmin) 'admin',
+              ])
+                AppOption(role, roleLabel(role)),
+            ],
+            value: _role,
+            onChanged: widget.isSelf
+                ? null
+                : (role) => setState(() => _role = role),
+            help: _roleHelp,
+          ),
+        ],
+      ),
+    );
   }
 }

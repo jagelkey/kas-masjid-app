@@ -76,6 +76,8 @@ test("offset ABI versionCode untuk APK split-per-abi", () => {
   assert.equal(offsetAbi("app-armeabi-v7a-release.apk"), 1000);
   assert.equal(offsetAbi("app-x86_64-release.apk"), 4000);
   assert.equal(offsetAbi("lain.apk"), 0);
+  assert.equal(offsetAbi("dist/x/masjid-al-althaf-1.0.6_2007-arm64-v8a.apk"), 2000);
+  assert.equal(offsetAbi("masjid-x-1.0.6_2007-armeabi-v7a.apk"), 1000);
 });
 
 test("pilihApk menolak menebak saat universal dan split arm64 sama-sama ada", () => {

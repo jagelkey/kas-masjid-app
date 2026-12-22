@@ -3,13 +3,15 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:injectable/injectable.dart';
 import 'package:get_it/get_it.dart';
 import 'package:masjid_app/core/constants/env.dart';
 import 'package:masjid_app/core/services/admin_user_service.dart';
+import 'package:masjid_app/core/utils/web_image.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
+import 'package:masjid_app/domain/entities/mosque_profile.dart'
+    show ProfilePlaceholder;
 import 'package:masjid_app/domain/entities/transaction.dart' as domain;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:drift/drift.dart';
@@ -41,6 +43,11 @@ class SyncRejectedException implements Exception {
 
 @lazySingleton
 class SyncService {
+  final _selfRole = StreamController<String>.broadcast();
+
+  /// The signed-in user's role as the server reported it on each users pull.
+  Stream<String> get selfRoleUpdates => _selfRole.stream;
+
   // --- Audit Logs Sync ---
 
   Future<List<String>> _pushAuditLogs() async {
@@ -75,13 +82,18 @@ class SyncService {
           // anything the client wrote locally.
         };
 
-        // No .select() back: audit_logs SELECT is restricted to admin/ketua, so
-        // reading the row after insert threw for every other role and left
-        // their logs stuck pendingCreate forever. upsert(ignoreDuplicates) needs
-        // no read and is idempotent on the client-supplied id.
-        await _supabase!
-            .from('audit_logs')
-            .upsert(data, ignoreDuplicates: true);
+        // Plain insert, no .select() back and no upsert: audit_logs SELECT is
+        // restricted to admin/ketua, and Postgres applies SELECT policies to
+        // INSERT ... ON CONFLICT (even DO NOTHING), so upsert(ignoreDuplicates)
+        // failed RLS (42501) for every other role and left their logs stuck
+        // pendingCreate forever. Idempotency comes from the client-supplied id
+        // instead: a retry after a lost response hits 23505, meaning the row
+        // is already on the server.
+        try {
+          await _supabase!.from('audit_logs').insert(data);
+        } on PostgrestException catch (e) {
+          if (e.code != '23505') rethrow;
+        }
 
         await (_db.update(
           _db.auditLogs,
@@ -729,6 +741,8 @@ class SyncService {
                 );
                 hasUploadError = true;
               }
+            } on _LostWebImage {
+              debugPrint('Dropping dead web blob proof: $path');
             } catch (e) {
               debugPrint('Error uploading proof $path: $e');
               hasUploadError = true;
@@ -831,6 +845,8 @@ class SyncService {
                 );
                 hasUploadError = true;
               }
+            } on _LostWebImage {
+              debugPrint('Dropping dead web blob proof: $path');
             } catch (e) {
               debugPrint('Error uploading (update) proof $path: $e');
               hasUploadError = true;
@@ -2095,6 +2111,16 @@ class SyncService {
               .limit(1)
               .maybeSingle();
           remoteId = existing?['id'] as String?;
+          // Adopting the server's profile from a device that only ever saw
+          // the pre-sync placeholder ("Nama Masjid"/"Alamat Masjid", e.g. it
+          // changed just the logo): don't overwrite the real name/address of
+          // every device with the placeholder text.
+          if (remoteId != null &&
+              p.name == ProfilePlaceholder.name &&
+              (p.address == null || p.address == ProfilePlaceholder.address)) {
+            data.remove('name');
+            data.remove('address');
+          }
         }
 
         Map<String, dynamic> response;
@@ -2427,12 +2453,31 @@ class SyncService {
       // no tombstone), so a cursor pull can never see them go. Reconcile
       // against the full id list (profiles are few) and drop synced local
       // copies that no longer exist; unsynced local rows are left alone.
-      final remoteIds = (await _supabase!.from('profiles').select('id'))
-          .map((row) => row['id'] as String)
-          .toSet();
+      final remoteRows = await _supabase!
+          .from('profiles')
+          .select('id, role, email');
+      final remoteIds = remoteRows.map((row) => row['id'] as String).toSet();
       // Safety: our own profile must be visible, otherwise the list is not
       // trustworthy (RLS change, partial response) -- skip reconciliation.
       final selfId = _supabase.auth.currentUser?.id;
+      // Our own role as the server has it now. A role changed by an admin on
+      // another device used to reach only the local users table: this session
+      // kept acting (and offline login kept restoring) the old role until a
+      // restart, so a demoted user's new writes were all rejected by RLS.
+      for (final row in remoteRows) {
+        if (row['id'] != selfId || row['role'] == null) continue;
+        final role = row['role'] as String;
+        final email =
+            (row['email'] as String?) ?? _supabase.auth.currentUser?.email;
+        if (email != null && GetIt.I.isRegistered<AuthLocalDatasource>()) {
+          try {
+            await GetIt.I<AuthLocalDatasource>().saveStoredRole(email, role);
+          } catch (e) {
+            debugPrint('Gagal menyimpan role terbaru: $e');
+          }
+        }
+        _selfRole.add(role);
+      }
       final canReconcile = selfId != null && remoteIds.contains(selfId);
       final localSynced = !canReconcile
           ? const <UserEntity>[]
@@ -2541,30 +2586,28 @@ class SyncService {
 
     try {
       if (kIsWeb) {
-        // On Web, proof images are stored as Blob URLs or asset paths.
-        // NetworkAssetBundle only works for app-bundled assets, not filesystem
-        // paths. For web, we read the file bytes via html HttpRequest or
-        // skip if the path is a local filesystem path (not uploadable from web).
-        //
-        // If the path looks like a blob URL or data URL, try to fetch it.
-        // Otherwise, log a warning and return null (will be retried on next sync).
-        if (path.startsWith('blob:') || path.startsWith('data:')) {
-          // Blob/data URLs can be fetched via network
-          final bundle = NetworkAssetBundle(Uri.parse(path));
-          final data = await bundle.load(path);
-          final bytes = data.buffer.asUint8List();
-
+        // On web, images are kept as data: URLs (see core/utils/web_image.dart)
+        // and uploaded straight from their bytes: no fetch, no dart:io.
+        final img = decodeImageDataUrl(path);
+        if (img != null) {
+          final webName = '$userId/${img.name}';
           await supabase.storage
               .from(bucket)
               .uploadBinary(
-                fileName,
-                bytes,
-                fileOptions: const FileOptions(upsert: true),
+                webName,
+                img.bytes,
+                fileOptions: FileOptions(
+                  upsert: true,
+                  contentType: img.mimeType,
+                ),
               );
-          final publicUrl = supabase.storage
-              .from(bucket)
-              .getPublicUrl(fileName);
-          return publicUrl;
+          return supabase.storage.from(bucket).getPublicUrl(webName);
+        }
+        if (path.startsWith('blob:')) {
+          // Written by an older web build: the blob died with that tab and
+          // can never be read again. Throwing an unrecoverable marker lets the
+          // caller drop it instead of retrying the row forever.
+          throw const _LostWebImage();
         }
         // Local filesystem paths are not accessible from web context.
         debugPrint('Warning: Cannot upload local file from web context: $path');
@@ -2605,4 +2648,10 @@ class SyncService {
       ),
     );
   }
+}
+
+/// A `blob:` image path from an older web build whose tab is gone: unreadable
+/// forever, so it is dropped rather than retried.
+class _LostWebImage implements Exception {
+  const _LostWebImage();
 }

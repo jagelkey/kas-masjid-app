@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:masjid_app/presentation/pages/edit_profile_page.dart';
+import 'package:masjid_app/presentation/widgets/app_components.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -16,6 +17,12 @@ void main() {
   setUp(() {
     mockAuthBloc = MockAuthBloc();
   });
+
+  // The label sits above the input, not inside it.
+  Finder field(String label) => find.descendant(
+    of: find.widgetWithText(AppTextField, label),
+    matching: find.byType(TextFormField),
+  );
 
   Widget createWidgetUnderTest() {
     return MaterialApp(
@@ -50,13 +57,13 @@ void main() {
       await tester.pumpAndSettle();
 
       // Assert
-      expect(find.text('Edit Profil'), findsOneWidget);
-      expect(find.text('Nama Lengkap'), findsOneWidget);
+      expect(find.text('Profil saya'), findsOneWidget);
+      expect(find.text('Nama lengkap'), findsOneWidget);
       expect(find.text('Username'), findsOneWidget);
       expect(find.text('Email'), findsOneWidget);
-      expect(find.text('Password Baru'), findsOneWidget);
-      expect(find.text('Konfirmasi Password Baru'), findsOneWidget);
-      expect(find.text('Simpan Perubahan'), findsOneWidget);
+      expect(find.text('Kata sandi baru'), findsOneWidget);
+      expect(find.text('Ulangi kata sandi baru'), findsOneWidget);
+      expect(find.text('Simpan perubahan'), findsOneWidget);
     });
 
     testWidgets('should load user data on init', (WidgetTester tester) async {
@@ -118,7 +125,7 @@ void main() {
       );
 
       // Tap save button
-      await tester.tap(find.text('Simpan Perubahan'));
+      await tester.tap(find.text('Simpan perubahan'));
       await tester.pumpAndSettle();
 
       // Assert
@@ -154,7 +161,7 @@ void main() {
       await tester.enterText(usernameFinder, 'test user');
 
       // Tap save button
-      await tester.tap(find.text('Simpan Perubahan'));
+      await tester.tap(find.text('Simpan perubahan'));
       await tester.pumpAndSettle();
 
       // Assert
@@ -190,7 +197,7 @@ void main() {
       await tester.enterText(usernameFinder, 'ab');
 
       // Tap save button
-      await tester.tap(find.text('Simpan Perubahan'));
+      await tester.tap(find.text('Simpan perubahan'));
       await tester.pumpAndSettle();
 
       // Assert
@@ -229,7 +236,7 @@ void main() {
       await tester.enterText(emailFinder, 'invalidemail');
 
       // Tap save button
-      await tester.tap(find.text('Simpan Perubahan'));
+      await tester.tap(find.text('Simpan perubahan'));
       await tester.pumpAndSettle();
 
       // Assert
@@ -265,17 +272,22 @@ void main() {
       await tester.enterText(fullNameFinder, 'Updated Name');
 
       // Tap save button
-      await tester.tap(find.text('Simpan Perubahan'));
+      await tester.tap(find.text('Simpan perubahan'));
       await tester.pumpAndSettle();
 
       // Assert
-      expect(find.text('Konfirmasi Perubahan'), findsOneWidget);
+      expect(find.text('Konfirmasi perubahan'), findsOneWidget);
       expect(
         find.text('Apakah Anda yakin ingin menyimpan perubahan ini?'),
         findsOneWidget,
       );
-      expect(find.text('Batal'), findsOneWidget);
-      expect(find.text('Simpan'), findsOneWidget);
+      final dialog = find.byType(Dialog);
+      for (final button in ['Batal', 'Simpan']) {
+        expect(
+          find.descendant(of: dialog, matching: find.text(button)),
+          findsOneWidget,
+        );
+      }
     });
 
     testWidgets('should show password warning in confirmation dialog', (
@@ -303,24 +315,18 @@ void main() {
       await tester.pumpAndSettle();
 
       // Enter new password
-      final passwordFinder = find.widgetWithText(
-        TextFormField,
-        'Password Baru',
-      );
+      final passwordFinder = field('Kata sandi baru');
       await tester.enterText(passwordFinder, 'newpass123');
 
-      final confirmPasswordFinder = find.widgetWithText(
-        TextFormField,
-        'Konfirmasi Password Baru',
-      );
+      final confirmPasswordFinder = field('Ulangi kata sandi baru');
       await tester.enterText(confirmPasswordFinder, 'newpass123');
 
       // Tap save button
-      await tester.tap(find.text('Simpan Perubahan'));
+      await tester.tap(find.text('Simpan perubahan'));
       await tester.pumpAndSettle();
 
       // Assert
-      expect(find.text('Password akan diubah'), findsOneWidget);
+      expect(find.text('Kata sandi akan diubah'), findsOneWidget);
     });
 
     testWidgets('should show snackbar for no changes', (
@@ -348,7 +354,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Tap save without making changes
-      await tester.tap(find.text('Simpan Perubahan'));
+      await tester.tap(find.text('Simpan perubahan'));
       await tester.pumpAndSettle();
 
       // Assert

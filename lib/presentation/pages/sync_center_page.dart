@@ -8,6 +8,7 @@ import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/domain/entities/transaction.dart';
 import 'package:masjid_app/presentation/blocs/sync/sync_cubit.dart';
 import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/app_layout.dart';
 
 class SyncCenterPage extends StatefulWidget {
   const SyncCenterPage({super.key});
@@ -66,6 +67,7 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       )..where((t) => t.syncError.isNotNull())).get())
         _RejectedItem(
           table: db.transactions,
+          route: '/transactions',
           id: r.id,
           label: 'Transaksi: ${r.category}',
           message: r.syncError!,
@@ -75,6 +77,7 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       )..where((t) => t.syncError.isNotNull())).get())
         _RejectedItem(
           table: db.activities,
+          route: '/activities',
           id: r.id,
           label: 'Kegiatan: ${r.title}',
           message: r.syncError!,
@@ -84,6 +87,7 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       )..where((t) => t.syncError.isNotNull())).get())
         _RejectedItem(
           table: db.qurbanPackages,
+          route: '/qurban/packages',
           id: r.id,
           label: 'Paket qurban: ${r.name}',
           message: r.syncError!,
@@ -93,6 +97,7 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       )..where((t) => t.syncError.isNotNull())).get())
         _RejectedItem(
           table: db.qurbanParticipants,
+          route: '/qurban',
           id: r.id,
           label: 'Peserta qurban: ${r.name}',
           message: r.syncError!,
@@ -102,6 +107,7 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       )..where((t) => t.syncError.isNotNull())).get())
         _RejectedItem(
           table: db.qurbanPayments,
+          route: '/qurban',
           id: r.id,
           label: 'Pembayaran qurban #${r.id}',
           message: r.syncError!,
@@ -111,6 +117,7 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       )..where((t) => t.syncError.isNotNull())).get())
         _RejectedItem(
           table: db.mosqueProfiles,
+          route: '/settings',
           id: r.id,
           label: 'Profil masjid',
           message: r.syncError!,
@@ -153,344 +160,248 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Sync Center')),
-      body: BlocListener<SyncCubit, SyncState>(
-        listener: (context, state) {
-          if (!state.isSyncing) {
-            _refresh();
-          }
-        },
-        child: FutureBuilder<_SyncSnapshot>(
+    return BlocConsumer<SyncCubit, SyncState>(
+      listener: (context, state) {
+        if (!state.isSyncing) _refresh();
+      },
+      builder: (context, sync) {
+        final button = FilledButton.icon(
+          onPressed: sync.isSyncing
+              ? null
+              : () => context.read<SyncCubit>().forceSync(),
+          style: AppSize.of(context).isCompact
+              ? FilledButton.styleFrom(minimumSize: const Size(64, 52))
+              : null,
+          icon: sync.isSyncing
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.sync_rounded, size: 20),
+          label: Text(
+            sync.isSyncing ? 'Menyinkronkan...' : 'Sinkronkan sekarang',
+          ),
+        );
+        return FutureBuilder<_SyncSnapshot>(
           future: _snapshotFuture,
-          builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.error_outline,
-                      size: 48,
-                      color: AppColors.danger,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Gagal memuat data',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '${snapshot.error}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton.tonal(
-                      onPressed: _refresh,
-                      child: const Text('Coba Lagi'),
-                    ),
-                  ],
+          builder: (context, snapshot) => AppPage(
+            title: 'Sinkronisasi',
+            backTo: '/settings',
+            showBack: !AppSize.of(context).isExpanded,
+            maxWidth: 1040,
+            actions: [button],
+            bottomBar: AppSize.of(context).isCompact
+                ? SizedBox(width: double.infinity, child: button)
+                : null,
+            onRefresh: () async {
+              _refresh();
+              await _snapshotFuture;
+            },
+            slivers: (context, width) => [
+              if (snapshot.hasError)
+                sliverFill(
+                  AppErrorState(
+                    title: 'Antrean belum bisa dimuat',
+                    message: '${snapshot.error}',
+                    onRetry: _refresh,
+                  ),
+                )
+              else if (!snapshot.hasData)
+                sliverBox(const AppSkeleton())
+              else ...[
+                sliverBox(_banner(sync, snapshot.data!), bottom: 12),
+                sliverBox(
+                  snapshot.data!.rejected.isEmpty
+                      ? _queue(snapshot.data!)
+                      : AppColumns(
+                          width: width,
+                          gap: width < 640 ? 12 : 24,
+                          leftFlex: width < 640 ? 1 : 8,
+                          rightFlex: width < 640 ? 1 : 7,
+                          // What needs a decision comes first on phones.
+                          left: [
+                            if (width < 640)
+                              _rejected(snapshot.data!)
+                            else
+                              _queue(snapshot.data!),
+                          ],
+                          right: [
+                            if (width < 640)
+                              _queue(snapshot.data!)
+                            else
+                              _rejected(snapshot.data!),
+                          ],
+                        ),
                 ),
-              );
-            }
-            if (!snapshot.hasData) {
-              return const Center(child: CircularProgressIndicator());
-            }
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
 
-            final data = snapshot.data!;
-            return RefreshIndicator(
-              onRefresh: () async {
-                _refresh();
-                await _snapshotFuture;
-              },
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+  Widget _banner(SyncState sync, _SyncSnapshot data) {
+    final count = data.totalPending;
+    if (sync.isSyncing) {
+      return const AppStatusBanner(
+        icon: Icons.sync_rounded,
+        title: 'Sinkronisasi sedang berjalan',
+        message: 'Anda tetap bisa memakai aplikasi.',
+      );
+    }
+    if (!sync.isSuccess) {
+      return AppStatusBanner(
+        icon: Icons.cloud_off_rounded,
+        tone: AppBannerTone.danger,
+        title: 'Sinkronisasi gagal',
+        message: sync.errorMessages.isEmpty
+            ? 'Data tetap tersimpan aman di perangkat ini.'
+            : sync.errorMessages.first,
+      );
+    }
+    if (count == 0) {
+      return const AppStatusBanner(
+        icon: Icons.cloud_done_outlined,
+        tone: AppBannerTone.success,
+        title: 'Semua perubahan sudah terkirim',
+      );
+    }
+    return AppStatusBanner(
+      icon: Icons.cloud_upload_outlined,
+      tone: AppBannerTone.warning,
+      title: '$count perubahan menunggu dikirim',
+      message:
+          'Data tersimpan aman di perangkat ini dan dikirim otomatis saat ada '
+          'internet.',
+    );
+  }
+
+  Widget _rejected(_SyncSnapshot data) => AppStack(
+    gap: 10,
+    children: [
+      AppStack(
+        gap: 0,
+        children: [
+          AppSectionTitle(title: 'Ditolak server (${data.rejected.length})'),
+          Text(
+            'Tidak dikirim ulang otomatis. Perbaiki datanya, atau minta admin '
+            'memeriksa hak akses, lalu kirim lagi.',
+            style: AppFonts.body(14, color: AppColors.muted, height: 1.5),
+          ),
+        ],
+      ),
+      for (final item in data.rejected)
+        AppCard(
+          padding: const EdgeInsets.all(16),
+          child: AppStack(
+            gap: 12,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  BlocBuilder<SyncCubit, SyncState>(
-                    builder: (context, state) {
-                      return _SyncStatusCard(state: state, snapshot: data);
-                    },
+                  const AppIconTile(
+                    Icons.error_outline_rounded,
+                    tone: AppTone.danger,
                   ),
-                  if (data.rejected.isNotEmpty) ...[
-                    const SizedBox(height: 18),
-                    AppSectionTitle(
-                      title: 'Ditolak Server (${data.rejected.length})',
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: AppRowText(
+                      item.label,
+                      subtitle: item.message,
+                      subtitleLines: 6,
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Perubahan ini tidak dikirim ulang otomatis. Ubah '
-                      'datanya, atau minta admin memperbaiki hak akses, lalu '
-                      'tekan "Coba lagi".',
-                      style: Theme.of(
-                        context,
-                      ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
-                    ),
-                    const SizedBox(height: 10),
-                    for (final item in data.rejected)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: AppActionTile(
-                          icon: Icons.block_rounded,
-                          title: item.label,
-                          subtitle: item.message,
-                          accentColor: AppColors.danger,
-                          trailing: TextButton(
-                            onPressed: () => _retryRejected(item),
-                            child: const Text('Coba lagi'),
-                          ),
-                        ),
-                      ),
-                  ],
-                  const SizedBox(height: 18),
-                  const AppSectionTitle(title: 'Antrean Lokal'),
-                  const SizedBox(height: 10),
-                  _PendingTile(
-                    icon: Icons.account_balance_wallet_outlined,
-                    title: 'Transaksi Kas',
-                    count: data.transactionCount,
-                    onTap: () => context.go('/transactions'),
-                  ),
-                  _PendingTile(
-                    icon: Icons.event_note_outlined,
-                    title: 'Kegiatan',
-                    count: data.activityCount,
-                    onTap: () => context.go('/activities'),
-                  ),
-                  _PendingTile(
-                    icon: Icons.volunteer_activism_outlined,
-                    title: 'Qurban',
-                    count: data.qurbanCount,
-                    subtitle:
-                        'Paket, peserta, dan pembayaran yang belum terkirim',
-                    onTap: () => context.go('/qurban'),
-                  ),
-                  _PendingTile(
-                    icon: Icons.mosque_outlined,
-                    title: 'Profil Masjid',
-                    count: data.profileCount,
-                    onTap: () => context.go('/settings'),
-                  ),
-                  _PendingTile(
-                    icon: Icons.people_outline,
-                    title: 'Pengguna',
-                    count: data.userCount,
-                    subtitle: data.userCount > 0
-                        ? 'Sinkronisasi akun memakai backend admin-users'
-                        : null,
-                    onTap: () => context.go('/settings/users'),
-                  ),
-                  _PendingTile(
-                    icon: Icons.history_rounded,
-                    title: 'Audit Log',
-                    count: data.auditCount,
-                    onTap: () => context.go('/settings/audit-logs'),
-                  ),
-                  const SizedBox(height: 20),
-                  BlocBuilder<SyncCubit, SyncState>(
-                    builder: (context, state) {
-                      return SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: state.isSyncing
-                              ? null
-                              : () => context.read<SyncCubit>().forceSync(),
-                          icon: state.isSyncing
-                              ? const SizedBox.square(
-                                  dimension: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.sync_rounded),
-                          label: Text(
-                            state.isSyncing
-                                ? 'Menyinkronkan...'
-                                : 'Sinkronisasi Sekarang',
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  TextButton.icon(
-                    onPressed: _refresh,
-                    icon: const Icon(Icons.refresh_rounded),
-                    label: const Text('Refresh Status Lokal'),
                   ),
                 ],
               ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _SyncStatusCard extends StatelessWidget {
-  final SyncState state;
-  final _SyncSnapshot snapshot;
-
-  const _SyncStatusCard({required this.state, required this.snapshot});
-
-  @override
-  Widget build(BuildContext context) {
-    final hasPending = snapshot.totalPending > 0;
-    final tone = state.isSyncing
-        ? AppBannerTone.info
-        : state.isSuccess && !hasPending
-        ? AppBannerTone.success
-        : state.isSuccess
-        ? AppBannerTone.warning
-        : AppBannerTone.danger;
-    final icon = state.isSyncing
-        ? Icons.sync_rounded
-        : state.isSuccess && !hasPending
-        ? Icons.cloud_done_rounded
-        : state.isSuccess
-        ? Icons.cloud_queue_rounded
-        : Icons.cloud_off_rounded;
-    final title = state.isSyncing
-        ? 'Sinkronisasi berjalan'
-        : state.isSuccess && !hasPending
-        ? 'Semua data sinkron'
-        : state.isSuccess
-        ? '${snapshot.totalPending} item menunggu sync'
-        : 'Sinkronisasi gagal';
-    final message = state.errorMessages.isEmpty
-        ? 'Status dihitung dari database lokal perangkat ini.'
-        : state.errorMessages.first;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        AppStatusBanner(icon: icon, title: title, message: message, tone: tone),
-        const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.circular(AppRadii.md),
-            border: Border.all(color: AppColors.line),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: _MiniMetric(
-                  label: 'Total',
-                  value: '${snapshot.totalPending}',
-                  color: hasPending ? AppColors.gold : AppColors.primary,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _MiniMetric(
-                  label: 'Qurban',
-                  value: '${snapshot.qurbanCount}',
-                  color: AppColors.teal,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _MiniMetric(
-                  label: 'Kas',
-                  value: '${snapshot.transactionCount}',
-                  color: AppColors.primary,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => context.go(item.route),
+                      child: const Text('Buka data'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => _retryRejected(item),
+                      child: const Text('Kirim lagi'),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-      ],
-    );
-  }
-}
+    ],
+  );
 
-class _MiniMetric extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color color;
-
-  const _MiniMetric({
-    required this.label,
-    required this.value,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          style: Theme.of(context).textTheme.titleLarge?.copyWith(
-            color: color,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _PendingTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final int count;
-  final String? subtitle;
-  final VoidCallback? onTap;
-
-  const _PendingTile({
-    required this.icon,
-    required this.title,
-    required this.count,
-    this.subtitle,
-    this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final color = count == 0 ? AppColors.primary : AppColors.gold;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: AppActionTile(
-        icon: icon,
-        title: title,
-        subtitle: subtitle,
-        accentColor: color,
-        onTap: onTap,
-        trailing: Chip(
-          label: Text('$count'),
-          side: BorderSide(color: color.withValues(alpha: 0.28)),
-          backgroundColor: color.withValues(alpha: 0.1),
-          labelStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
-            color: color,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
+  Widget _queue(_SyncSnapshot data) {
+    final rows = [
+      (
+        Icons.account_balance_wallet_outlined,
+        'Transaksi kas',
+        data.transactionCount,
+        '/transactions',
       ),
+      (
+        Icons.calendar_today_outlined,
+        'Kegiatan',
+        data.activityCount,
+        '/activities',
+      ),
+      (
+        Icons.volunteer_activism_outlined,
+        'Qurban',
+        data.qurbanCount,
+        '/qurban',
+      ),
+      (Icons.mosque_outlined, 'Profil masjid', data.profileCount, '/settings'),
+      (Icons.group_outlined, 'Pengguna', data.userCount, '/settings/users'),
+      (
+        Icons.history_rounded,
+        'Log aktivitas',
+        data.auditCount,
+        '/settings/audit-logs',
+      ),
+    ];
+    return AppStack(
+      gap: 0,
+      children: [
+        const AppSectionTitle(title: 'Antrean di perangkat ini'),
+        for (final (i, (icon, title, count, route)) in rows.indexed)
+          AppActionTile(
+            icon: icon,
+            title: title,
+            tone: count > 0 ? AppTone.warning : AppTone.ok,
+            first: i == 0,
+            last: i == rows.length - 1,
+            onTap: () => context.go(route),
+            trailing: count > 0
+                ? AppBadge('$count antre', tone: AppTone.warning)
+                : Text(
+                    'Terkirim',
+                    style: AppFonts.body(14, color: AppColors.muted),
+                  ),
+          ),
+      ],
     );
   }
 }
 
 class _RejectedItem {
   final TableInfo table;
+
+  /// Where the record can be corrected.
+  final String route;
   final int id;
   final String label;
   final String message;
 
   const _RejectedItem({
     required this.table,
+    required this.route,
     required this.id,
     required this.label,
     required this.message,
