@@ -22,8 +22,14 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
     '/material_fonts',
   );
   if (fonts.existsSync()) {
+    // The capitals in these names differ between Flutter downloads, and Linux
+    // (CI) tells them apart.
+    final files = {
+      for (final file in fonts.listSync().whereType<File>())
+        file.uri.pathSegments.last.toLowerCase(): file,
+    };
     Future<ByteData> read(String name) async =>
-        ByteData.sublistView(await File('${fonts.path}/$name').readAsBytes());
+        ByteData.sublistView(await files[name]!.readAsBytes());
     final roboto = FontLoader('Roboto');
     for (final weight in ['regular', 'medium', 'bold']) {
       roboto.addFont(read('roboto-$weight.ttf'));
