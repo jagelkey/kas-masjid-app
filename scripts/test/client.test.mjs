@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  anonKeyDari, argsAman, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig,
+  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig,
 } from "../client.mjs";
 
 test("parseEnv/formatEnv round-trip, abaikan komentar", () => {
@@ -55,4 +55,19 @@ test("argsAman: password DB dan dart-define tidak pernah tercetak", () => {
 test("vercelConfig: berkas pemuat Flutter tidak di-cache", () => {
   const src = vercelConfig().headers.map((h) => h.source).join(" ");
   for (const f of ["index.html", "flutter_bootstrap.js", "flutter_service_worker.js"]) assert.ok(src.includes(f), f);
+});
+
+test("urutApk: versi dibandingkan sebagai angka, per klien dan per ABI", () => {
+  const d = [
+    "masjid-a-1.0.10_2010-arm64-v8a.apk", "masjid-a-1.0.9_2009-arm64-v8a.apk",
+    "masjid-a-1.0.9_2009-x86_64.apk", "masjid-a-b-9.9.9_9999-arm64-v8a.apk", "catatan.txt",
+  ];
+  assert.equal(urutApk(d, "a").at(-1), "masjid-a-1.0.10_2010-arm64-v8a.apk");
+  assert.deepEqual(apkLama(d, "a"), ["masjid-a-1.0.9_2009-arm64-v8a.apk"]);
+});
+
+test("storeFileDari: escape Java properties", () => {
+  assert.equal(storeFileDari("a=1\nstoreFile=D\\:\\\\k\\\\x.jks\n"), "D:\\k\\x.jks");
+  assert.equal(storeFileDari("storeFile=D:/k/x.jks"), "D:/k/x.jks");
+  assert.equal(storeFileDari("keyAlias=a"), null);
 });
