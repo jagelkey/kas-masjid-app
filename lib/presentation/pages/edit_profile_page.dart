@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:go_router/go_router.dart';
+import 'package:masjid_app/core/theme/app_theme.dart';
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
+import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/app_layout.dart';
 
 class EditProfilePage extends StatefulWidget {
   const EditProfilePage({super.key});
@@ -55,8 +57,8 @@ class _EditProfilePageState extends State<EditProfilePage> {
     super.dispose();
   }
 
-  void _submit() {
-    if (_formKey.currentState!.validate()) {
+  Future<void> _submit() async {
+    if (validateForm(_formKey)) {
       final password = _passwordController.text.trim();
       final confirmPassword = _confirmPasswordController.text.trim();
       final email = _emailController.text.trim().toLowerCase();
@@ -86,117 +88,87 @@ class _EditProfilePageState extends State<EditProfilePage> {
           password.isNotEmpty;
 
       if (!hasChanges) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Tidak ada perubahan untuk disimpan')),
-        );
+        showAppMessage(context, 'Tidak ada perubahan untuk disimpan');
         return;
       }
 
       // Validate password match
       if (password.isNotEmpty && password != confirmPassword) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Password baru tidak cocok')),
-        );
+        showAppMessage(context, 'Kata sandi baru tidak sama');
         return;
       }
 
       // Validate password strength
       if (password.isNotEmpty && password.length < 6) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Password minimal 6 karakter')),
-        );
+        showAppMessage(context, 'Kata sandi minimal 6 karakter');
         return;
       }
 
       // Validate email format
       if (!email.contains('@') || !email.contains('.')) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Format email tidak valid')),
-        );
+        showAppMessage(context, 'Format email tidak valid');
         return;
       }
 
       // Validate username length
       if (username.length < 3) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Username minimal 3 karakter')),
-        );
+        showAppMessage(context, 'Username minimal 3 karakter');
         return;
       }
 
       // Validate username (no spaces, alphanumeric only)
       if (username.contains(' ')) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Username tidak boleh mengandung spasi'),
-          ),
-        );
+        showAppMessage(context, 'Username tidak boleh mengandung spasi');
         return;
       }
 
       if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(username)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Username hanya boleh huruf, angka, dan underscore'),
-          ),
+        showAppMessage(
+          context,
+          'Username hanya boleh huruf, angka, dan garis bawah',
         );
         return;
       }
 
       // Validate full name
       if (fullName.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Nama lengkap tidak boleh kosong')),
-        );
+        showAppMessage(context, 'Nama lengkap tidak boleh kosong');
         return;
       }
 
-      // Show confirmation dialog
-      showDialog(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Konfirmasi Perubahan'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Apakah Anda yakin ingin menyimpan perubahan ini?'),
-              const SizedBox(height: 16),
-              if (password.isNotEmpty) ...[
-                const Text(
-                  'Password akan diubah',
-                  style: TextStyle(
-                    color: Colors.orange,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
+      final bloc = context.read<AuthBloc>();
+      final confirmed = await showAppConfirm(
+        context,
+        title: 'Konfirmasi perubahan',
+        message: 'Apakah Anda yakin ingin menyimpan perubahan ini?',
+        confirmLabel: 'Simpan',
+        danger: false,
+        item: AppStack(
+          gap: 12,
+          children: [
+            Column(
+              children: [
+                AppKeyValue('Nama', fullName),
+                AppKeyValue('Username', username),
+                AppKeyValue('Email', email, last: true),
               ],
-              Text('Nama: $fullName'),
-              Text('Username: $username'),
-              Text('Email: $email'),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Batal'),
             ),
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(context);
-                context.read<AuthBloc>().add(
-                  UpdateProfileRequested(
-                    fullName: fullName,
-                    username: username,
-                    email: email,
-                    password: password.isNotEmpty ? password : null,
-                  ),
-                );
-              },
-              child: const Text('Simpan'),
-            ),
+            if (password.isNotEmpty)
+              const AppStatusBanner(
+                icon: Icons.lock_outline_rounded,
+                tone: AppBannerTone.warning,
+                title: 'Kata sandi akan diubah',
+              ),
           ],
+        ),
+      );
+      if (!confirmed) return;
+      bloc.add(
+        UpdateProfileRequested(
+          fullName: fullName,
+          username: username,
+          email: email,
+          password: password.isNotEmpty ? password : null,
         ),
       );
     }
@@ -204,150 +176,150 @@ class _EditProfilePageState extends State<EditProfilePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Edit Profil')),
-      body: BlocListener<AuthBloc, AuthState>(
-        listener: (context, state) {
-          if (state is AuthLoading) {
-            setState(() => _isLoading = true);
-          } else if (state is AuthSuccess) {
-            setState(() => _isLoading = false);
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text(state.message)));
-            context.pop(); // Go back
-          } else if (state is AuthError) {
-            setState(() => _isLoading = false);
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text(state.message)));
-          } else {
-            setState(() => _isLoading = false);
-          }
-        },
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_isLoading) const LinearProgressIndicator(),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _fullNameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Nama Lengkap',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.person),
-                  ),
-                  validator: (value) =>
-                      value == null || value.isEmpty ? 'Wajib diisi' : null,
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _usernameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Username',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.account_circle),
-                    helperText: 'Hanya huruf, angka, dan underscore',
-                  ),
-                  validator: (value) {
-                    if (value == null || value.isEmpty) return 'Wajib diisi';
-                    if (value.contains(' ')) return 'Tidak boleh ada spasi';
-                    if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(value)) {
-                      return 'Hanya huruf, angka, dan underscore';
-                    }
-                    if (value.length < 3) return 'Minimal 3 karakter';
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _emailController,
-                  readOnly: _isOffline,
-                  enabled: !_isOffline,
-                  decoration: InputDecoration(
-                    labelText: 'Email',
-                    border: const OutlineInputBorder(),
-                    prefixIcon: const Icon(Icons.email),
-                    helperText: _isOffline
-                        ? 'Ganti email perlu koneksi internet'
-                        : null,
-                  ),
-                  keyboardType: TextInputType.emailAddress,
-                  validator: (value) {
-                    if (value == null || value.isEmpty) return 'Wajib diisi';
-                    // The old pattern capped the TLD at 4 letters (rejecting
-                    // e.g. .online) and refused "+" aliases.
-                    if (!RegExp(
-                      r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-                    ).hasMatch(value.trim())) {
-                      return 'Format email tidak valid';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 24),
-                const Text(
-                  'Ubah Password (Opsional)',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: _passwordController,
-                  enabled: !_isOffline,
-                  decoration: InputDecoration(
-                    labelText: 'Password Baru',
-                    border: const OutlineInputBorder(),
-                    prefixIcon: const Icon(Icons.lock),
-                    helperText: _isOffline
-                        ? 'Ganti password perlu koneksi internet'
-                        : 'Minimal 6 karakter. Kosongkan jika tidak ingin mengubah',
-                  ),
-                  obscureText: true,
-                  validator: (value) {
-                    if (value != null && value.isNotEmpty && value.length < 6) {
-                      return 'Password minimal 6 karakter';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _confirmPasswordController,
-                  enabled: !_isOffline,
-                  decoration: const InputDecoration(
-                    labelText: 'Konfirmasi Password Baru',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.lock_outline),
-                  ),
-                  obscureText: true,
-                  validator: (value) {
-                    if (_passwordController.text.isNotEmpty &&
-                        (value == null || value.isEmpty)) {
-                      return 'Konfirmasi password diperlukan';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 32),
-                ElevatedButton(
-                  onPressed: _isLoading ? null : _submit,
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                  ),
-                  child: Text(
-                    _isLoading ? 'Menyimpan...' : 'Simpan Perubahan',
-                    style: const TextStyle(fontSize: 16),
-                  ),
-                ),
-              ],
-            ),
+    return BlocListener<AuthBloc, AuthState>(
+      listener: (context, state) {
+        setState(() => _isLoading = state is AuthLoading);
+        if (state is AuthSuccess) {
+          showAppMessage(context, state.message);
+          AppPage.goBack(context, '/settings');
+        } else if (state is AuthError) {
+          showAppMessage(context, state.message, error: true);
+        }
+      },
+      child: Form(
+        key: _formKey,
+        child: AppPage(
+          title: 'Profil saya',
+          backTo: '/settings',
+          maxWidth: 1040,
+          bottomBar: AppFormBar(
+            label: 'Simpan perubahan',
+            busy: _isLoading,
+            onPressed: _submit,
+            onCancel: () => AppPage.goBack(context, '/settings'),
           ),
+          slivers: (context, width) => [
+            sliverBox(
+              AppColumns(
+                width: width,
+                gap: width < 640 ? 16 : 20,
+                left: [_accountCard()],
+                right: [_passwordCard()],
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
+
+  Widget _accountCard() => AppCard(
+    child: AppStack(
+      gap: 18,
+      children: [
+        Semantics(
+          header: true,
+          child: Text('Data akun', style: AppFonts.heading(17)),
+        ),
+        AppTextField(
+          label: 'Nama lengkap',
+          controller: _fullNameController,
+          icon: Icons.person_outline_rounded,
+          textCapitalization: TextCapitalization.words,
+          textInputAction: TextInputAction.next,
+          validator: (value) =>
+              value == null || value.trim().isEmpty ? 'Wajib diisi' : null,
+        ),
+        AppTextField(
+          label: 'Username',
+          controller: _usernameController,
+          icon: Icons.alternate_email_rounded,
+          help: 'Hanya huruf, angka, dan garis bawah',
+          textInputAction: TextInputAction.next,
+          validator: (value) {
+            if (value == null || value.isEmpty) return 'Wajib diisi';
+            if (value.contains(' ')) return 'Tidak boleh ada spasi';
+            if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(value)) {
+              return 'Hanya huruf, angka, dan garis bawah';
+            }
+            if (value.length < 3) return 'Minimal 3 karakter';
+            return null;
+          },
+        ),
+        AppTextField(
+          label: 'Email',
+          controller: _emailController,
+          enabled: !_isOffline,
+          icon: Icons.mail_outline_rounded,
+          help: _isOffline ? 'Ganti email perlu koneksi internet' : null,
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          validator: (value) {
+            if (value == null || value.isEmpty) return 'Wajib diisi';
+            // The old pattern capped the TLD at 4 letters (rejecting e.g.
+            // .online) and refused "+" aliases.
+            if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim())) {
+              return 'Format email tidak valid';
+            }
+            return null;
+          },
+        ),
+      ],
+    ),
+  );
+
+  Widget _passwordCard() => AppCard(
+    child: AppStack(
+      gap: 18,
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text('Ganti kata sandi', style: AppFonts.heading(17)),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              _isOffline
+                  ? 'Perlu koneksi internet.'
+                  : 'Kosongkan jika tidak ingin mengganti.',
+              style: AppFonts.body(14, color: AppColors.muted),
+            ),
+          ],
+        ),
+        AppTextField(
+          label: 'Kata sandi baru',
+          controller: _passwordController,
+          password: true,
+          enabled: !_isOffline,
+          icon: Icons.lock_outline_rounded,
+          help: 'Minimal 6 karakter',
+          textInputAction: TextInputAction.next,
+          validator: (value) =>
+              value != null && value.isNotEmpty && value.length < 6
+              ? 'Kata sandi minimal 6 karakter'
+              : null,
+        ),
+        AppTextField(
+          label: 'Ulangi kata sandi baru',
+          controller: _confirmPasswordController,
+          password: true,
+          enabled: !_isOffline,
+          icon: Icons.lock_outline_rounded,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _submit(),
+          validator: (value) {
+            final password = _passwordController.text;
+            if (password.isEmpty) return null;
+            if (value == null || value.isEmpty) {
+              return 'Ulangi kata sandi baru';
+            }
+            if (value.trim() != password.trim()) return 'Kata sandi tidak sama';
+            return null;
+          },
+        ),
+      ],
+    ),
+  );
 }

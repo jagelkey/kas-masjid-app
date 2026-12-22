@@ -2,14 +2,17 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:masjid_app/core/utils/web_image.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:intl/intl.dart';
+import 'package:masjid_app/core/theme/app_theme.dart';
+import 'package:masjid_app/core/utils/rupiah.dart';
+import 'package:masjid_app/core/utils/web_image.dart';
 import 'package:masjid_app/domain/entities/transaction.dart';
 import 'package:masjid_app/presentation/blocs/transaction/transaction_bloc.dart';
+import 'package:masjid_app/presentation/utils/dates.dart';
+import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/app_layout.dart';
+import 'package:masjid_app/presentation/widgets/transaction_widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -50,31 +53,13 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
     'Lainnya',
   ];
 
-  // amount.toString() renders a whole number as "250000.0". The old prefill
-  // stripped that with replaceAll('.0', ''), which deletes EVERY ".0" in the
-  // string, not just the trailing one -- so a decimal amount of 100.05 (which
-  // can arrive from the server, where amount is numeric) was prefilled as
-  // "10005" and saved back 100x too large.
-  static final _amountPattern = RegExp(r'^\d*([.,]\d{0,2})?$');
-  static final _amountInputFormatter = TextInputFormatter.withFunction(
-    (oldValue, newValue) =>
-        _amountPattern.hasMatch(newValue.text) ? newValue : oldValue,
-  );
-
-  static String _formatAmountForInput(double amount) {
-    if (amount == amount.roundToDouble() && amount.abs() < 1e15) {
-      return amount.toStringAsFixed(0);
-    }
-    return amount.toString();
-  }
-
   @override
   void initState() {
     super.initState();
     final t = widget.transaction;
     _type = t?.type ?? TransactionType.income;
     _amountController = TextEditingController(
-      text: t == null ? '' : _formatAmountForInput(t.amount),
+      text: t == null ? '' : rupiahInputText(t.amount),
     );
     _descriptionController = TextEditingController(text: t?.description ?? '');
     _selectedCategory = t?.category;
@@ -116,30 +101,17 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
     }
 
     if (result.isPermanentlyDenied) {
-      if (mounted) {
-        showDialog(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Izin Diperlukan'),
-            content: const Text(
-              'Aplikasi membutuhkan izin akses kamera/galeri untuk mengupload bukti transaksi. Silakan aktifkan di pengaturan.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Batal'),
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  openAppSettings();
-                },
-                child: const Text('Buka Pengaturan'),
-              ),
-            ],
-          ),
-        );
-      }
+      if (!mounted) return false;
+      final openSettings = await showAppConfirm(
+        context,
+        title: 'Izin diperlukan',
+        message:
+            'Aplikasi perlu izin kamera atau galeri untuk menambahkan foto '
+            'bukti. Aktifkan izinnya di pengaturan perangkat.',
+        confirmLabel: 'Buka pengaturan',
+        danger: false,
+      );
+      if (openSettings) await openAppSettings();
     }
     return false;
   }
@@ -148,9 +120,7 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
     final totalImages = _proofPaths.length + _proofUrls.length;
     if (totalImages >= 10) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Maksimal 10 foto')));
+        showAppMessage(context, 'Maksimal 10 foto');
       }
       return;
     }
@@ -211,7 +181,7 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
           SnackBar(
             content: Text('Gagal mengambil foto: $e'),
             action: SnackBarAction(
-              label: 'Coba Lagi',
+              label: 'Coba lagi',
               onPressed: () => _pickImage(source),
             ),
           ),
@@ -238,410 +208,300 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
       });
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Gagal menyimpan gambar: $e')));
+        showAppMessage(context, 'Gagal menyimpan gambar: $e', error: true);
       }
     }
   }
 
-  void _showImageSourceActionSheet(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Wrap(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_library),
-              title: const Text('Galeri'),
-              onTap: () {
-                Navigator.pop(context);
-                _pickImage(ImageSource.gallery);
-              },
+  Future<void> _choosePhotoSource() async {
+    final source = await showAppOverlay<ImageSource>(
+      context,
+      title: 'Tambah foto bukti',
+      maxWidth: 420,
+      body: (overlay) => AppCardList(
+        children: [
+          for (final (source, icon, label) in const [
+            (ImageSource.camera, Icons.photo_camera_outlined, 'Kamera'),
+            (ImageSource.gallery, Icons.photo_library_outlined, 'Galeri'),
+          ])
+            AppCardListItem(
+              onTap: () => Navigator.of(overlay).pop(source),
+              child: Row(
+                children: [
+                  AppIconTile(icon),
+                  const SizedBox(width: 12),
+                  Expanded(child: AppRowText(label)),
+                ],
+              ),
             ),
-            ListTile(
-              leading: const Icon(Icons.camera_alt),
-              title: const Text('Kamera'),
-              onTap: () {
-                Navigator.pop(context);
-                _pickImage(ImageSource.camera);
-              },
-            ),
-          ],
-        ),
+        ],
       ),
     );
+    if (source != null) await _pickImage(source);
   }
 
-  Widget _buildProofImagesList() {
-    final totalImages = _proofUrls.length + _proofPaths.length;
-    if (totalImages == 0) {
-      return GestureDetector(
-        onTap: () => _showImageSourceActionSheet(context),
-        child: Container(
-          color: Colors.transparent, // Ensure hit test works
-          width: double.infinity,
-          height: double.infinity,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: const [
-              Icon(Icons.camera_alt, size: 40, color: Colors.grey),
-              SizedBox(height: 8),
-              Text(
-                'Upload Bukti (Opsional)',
-                style: TextStyle(color: Colors.grey),
-              ),
-            ],
-          ),
-        ),
-      );
+  void _removeProof(int index) => setState(() {
+    if (index < _proofUrls.length) {
+      _proofUrls.removeAt(index);
+    } else {
+      _proofPaths.removeAt(index - _proofUrls.length);
     }
+  });
 
-    return ListView.builder(
-      scrollDirection: Axis.horizontal,
-      itemCount: totalImages + 1, // +1 for Add button
-      itemBuilder: (context, index) {
-        if (index == totalImages) {
-          // Add Button at the end
-          if (totalImages >= 10) return const SizedBox.shrink();
-          return GestureDetector(
-            onTap: () => _showImageSourceActionSheet(context),
-            child: Container(
-              width: 100,
-              margin: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.grey[200],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.grey),
-              ),
-              child: const Icon(Icons.add, size: 30, color: Colors.grey),
-            ),
-          );
-        }
-
-        Widget imageWidget;
-        bool isRemote = index < _proofUrls.length;
-
-        if (isRemote) {
-          final url = _proofUrls[index];
-          imageWidget = Image.network(
-            url,
-            fit: BoxFit.cover,
-            loadingBuilder: (context, child, loadingProgress) {
-              if (loadingProgress == null) return child;
-              return Center(
-                child: CircularProgressIndicator(
-                  value: loadingProgress.expectedTotalBytes != null
-                      ? loadingProgress.cumulativeBytesLoaded /
-                            loadingProgress.expectedTotalBytes!
-                      : null,
-                ),
-              );
-            },
-            errorBuilder: (context, error, stackTrace) {
-              return const Center(
-                child: Icon(Icons.broken_image, color: Colors.grey),
-              );
-            },
-          );
-        } else {
-          final localIndex = index - _proofUrls.length;
-          final path = _proofPaths[localIndex];
-          if (kIsWeb) {
-            imageWidget = Image.network(
-              path,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) {
-                return const Center(
-                  child: Icon(Icons.broken_image, color: Colors.grey),
-                );
-              },
-            );
-          } else {
-            final file = File(path);
-            final fileExists = file.existsSync();
-            imageWidget = fileExists
-                ? Image.file(file, fit: BoxFit.cover)
-                : const Center(
-                    child: Icon(Icons.broken_image, color: Colors.grey),
-                  );
-          }
-        }
-
-        return Stack(
-          children: [
-            Container(
-              width: 120,
-              margin: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.grey.withValues(alpha: 0.5)),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: imageWidget,
-              ),
-            ),
-            Positioned(
-              top: 0,
-              right: 0,
-              child: GestureDetector(
-                onTap: () {
-                  setState(() {
-                    if (isRemote) {
-                      _proofUrls.removeAt(index);
-                    } else {
-                      _proofPaths.removeAt(index - _proofUrls.length);
-                    }
-                  });
-                },
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: const BoxDecoration(
-                    color: Colors.red,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.close, size: 14, color: Colors.white),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      // A cash transaction records money that has already moved, so future
+      // dates aren't a valid entry -- they used to silently count toward
+      // "today's" balance.
+      initialDate: _selectedDate.isAfter(now) ? now : _selectedDate,
+      firstDate: DateTime(2020),
+      lastDate: now,
     );
+    if (picked != null) setState(() => _selectedDate = picked);
+  }
+
+  String? _validateAmount(String? value) {
+    if (value == null || value.isEmpty) return 'Nominal wajib diisi';
+    final amount = parseRupiah(value);
+    if (amount == null) return 'Format nominal salah';
+    if (amount <= 0) return 'Nominal harus lebih dari 0';
+    // Sanity ceiling against fat-fingered extra digits -- money is still
+    // stored as double with no DB-level bound, so this is the one real
+    // backstop today.
+    if (amount > 1000000000) {
+      return 'Nominal terlalu besar, periksa kembali angkanya';
+    }
+    return null;
   }
 
   @override
   Widget build(BuildContext context) {
+    final editing = widget.transaction != null;
+    final expanded = AppSize.of(context).isExpanded;
     return BlocListener<TransactionBloc, TransactionState>(
       listener: (context, state) {
         // The bloc is shared with the list: a delete finishing there must not
         // close this form as if it had been saved.
         if (!_isSubmitting) return;
         if (state is TransactionOperationSuccess) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(state.operationMessage)));
-          if (mounted) context.pop();
+          showAppMessage(context, state.operationMessage);
+          if (mounted) AppPage.goBack(context, '/transactions');
         } else if (state is TransactionOperationFailure) {
           setState(() => _isSubmitting = false);
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(state.operationMessage)));
+          showAppMessage(context, state.operationMessage, error: true);
         }
       },
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(
-            widget.transaction == null ? 'Tambah Transaksi' : 'Edit Transaksi',
+      child: Form(
+        key: _formKey,
+        child: AppPage(
+          title: editing ? 'Ubah transaksi' : 'Catat transaksi',
+          backTo: '/transactions',
+          maxWidth: expanded ? 1040 : 720,
+          bottomBar: AppFormBar(
+            label: editing ? 'Simpan perubahan' : 'Simpan transaksi',
+            busy: _isSubmitting,
+            onPressed: _submitForm,
+            onCancel: () => AppPage.goBack(context, '/transactions'),
           ),
-        ),
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.all(16.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              children: [
-                // Type Selector
-                SegmentedButton<TransactionType>(
-                  segments: const [
-                    ButtonSegment(
-                      value: TransactionType.income,
-                      label: Text('Pemasukan'),
-                      icon: Icon(Icons.arrow_downward),
+          slivers: (context, width) => [
+            sliverBox(
+              expanded && width >= 760
+                  ? AppColumns(
+                      width: width,
+                      gap: 24,
+                      leftFlex: 2,
+                      left: [
+                        AppFormCard(
+                          padding: 28,
+                          children: [
+                            ..._mainFields(),
+                            _buildDateField(),
+                            _buildDescriptionField(),
+                          ],
+                        ),
+                      ],
+                      right: [
+                        AppCard(
+                          padding: const EdgeInsets.all(24),
+                          child: _buildProofs(),
+                        ),
+                        _BalanceAfter(
+                          original: widget.transaction,
+                          type: _type,
+                          amount: _amountController,
+                        ),
+                      ],
+                    )
+                  : AppFormCard(
+                      children: [
+                        ..._mainFields(),
+                        AppColumns(
+                          width: width,
+                          breakpoint: 600,
+                          left: [_buildDateField()],
+                          right: [_buildDescriptionField()],
+                        ),
+                        _buildProofs(),
+                      ],
                     ),
-                    ButtonSegment(
-                      value: TransactionType.expense,
-                      label: Text('Pengeluaran'),
-                      icon: Icon(Icons.arrow_upward),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _mainFields() {
+    final categories = _type == TransactionType.income
+        ? _incomeCategories
+        : _expenseCategories;
+    final selected = _selectedCategory;
+    return [
+      AppLabeled(
+        label: 'Jenis transaksi',
+        child: AppSegmented(
+          options: const [
+            AppOption(
+              TransactionType.income,
+              'Pemasukan',
+              icon: Icons.south_west_rounded,
+            ),
+            AppOption(
+              TransactionType.expense,
+              'Pengeluaran',
+              icon: Icons.north_east_rounded,
+            ),
+          ],
+          value: _type,
+          onChanged: (type) {
+            if (type == _type) return;
+            setState(() {
+              _type = type;
+              _selectedCategory = null;
+            });
+          },
+        ),
+      ),
+      ValueListenableBuilder(
+        valueListenable: _amountController,
+        builder: (context, value, _) => AppTextField(
+          label: 'Nominal',
+          controller: _amountController,
+          big: true,
+          prefixText: 'Rp',
+          autofocus:
+              widget.transaction == null && AppSize.of(context).isExpanded,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          // Decimals stay possible: amounts from the server are numeric, and
+          // dropping the separator would save them back 100x too large.
+          inputFormatters: const [RupiahInputFormatter(allowDecimal: true)],
+          help: terbilang(parseRupiah(value.text)),
+          validator: _validateAmount,
+        ),
+      ),
+      AppChipsField<String>(
+        label: 'Kategori',
+        options: [
+          for (final category in categories) AppOption(category, category),
+          // An older record can carry a category that is no longer offered.
+          if (selected != null && !categories.contains(selected))
+            AppOption(selected, selected),
+        ],
+        value: selected,
+        onChanged: (value) => setState(() => _selectedCategory = value),
+        validator: (value) => value == null ? 'Pilih kategori' : null,
+      ),
+    ];
+  }
+
+  Widget _buildDateField() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    return AppStack(
+      gap: 8,
+      children: [
+        AppPickerField(
+          label: 'Tanggal',
+          value: fullDate(_selectedDate),
+          onTap: _pickDate,
+        ),
+        AppChoiceChips<DateTime>(
+          options: [
+            AppOption(today, 'Hari ini'),
+            AppOption(yesterday, 'Kemarin'),
+          ],
+          value: dateOnly(_selectedDate),
+          onChanged: (date) => setState(() => _selectedDate = date),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDescriptionField() => AppTextField(
+    label: 'Keterangan',
+    optional: true,
+    controller: _descriptionController,
+    hint: 'Contoh: kotak amal Jumat',
+    maxLines: 2,
+    textCapitalization: TextCapitalization.sentences,
+  );
+
+  Widget _buildProofs() {
+    final proofs = <Proof>[
+      for (final url in _proofUrls) (source: url, remote: true),
+      for (final path in _proofPaths) (source: path, remote: false),
+    ];
+    return AppLabeled(
+      label: 'Foto bukti',
+      note: '(opsional, ${proofs.length} dari 10)',
+      gap: 8,
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: [
+          for (var i = 0; i < proofs.length; i++)
+            ProofThumb(
+              proof: proofs[i],
+              label: 'Bukti ${i + 1}, ketuk untuk memperbesar',
+              onTap: () => showProofGallery(context, proofs, initial: i),
+              onRemove: () => _removeProof(i),
+            ),
+          if (proofs.length < 10)
+            SizedBox.square(
+              dimension: 92,
+              child: OutlinedButton(
+                onPressed: _choosePhotoSource,
+                style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.add_a_photo_outlined, size: 24),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Tambah',
+                      style: AppFonts.body(
+                        14,
+                        weight: FontWeight.w600,
+                        color: AppColors.primary,
+                      ),
                     ),
                   ],
-                  selected: {_type},
-                  onSelectionChanged: (Set<TransactionType> newSelection) {
-                    setState(() {
-                      _type = newSelection.first;
-                      _selectedCategory = null;
-                    });
-                  },
                 ),
-                const SizedBox(height: 24),
-
-                TextFormField(
-                  controller: _amountController,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  // digitsOnly stripped the separator from a prefilled decimal
-                  // amount (100.05 -> 10005), so a save multiplied it by 100.
-                  // Accept one '.' or ',' with at most 2 decimals -- exactly
-                  // what _submitForm parses (',' is normalised to '.').
-                  inputFormatters: [_amountInputFormatter],
-                  decoration: const InputDecoration(
-                    labelText: 'Nominal (Rp)',
-                    border: OutlineInputBorder(),
-                    prefixText: 'Rp ',
-                  ),
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Nominal wajib diisi';
-                    }
-                    final parsedAmount = double.tryParse(
-                      value.replaceAll(',', '.'),
-                    );
-                    if (parsedAmount == null) {
-                      return 'Format nominal salah';
-                    }
-                    if (parsedAmount <= 0) {
-                      return 'Nominal harus lebih dari 0';
-                    }
-                    // Sanity ceiling against fat-fingered extra digits --
-                    // money is still stored as double with no DB-level
-                    // bound, so this is the one real backstop today.
-                    if (parsedAmount > 1000000000) {
-                      return 'Nominal terlalu besar, periksa kembali angkanya';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
-
-                // Category
-                DropdownButtonFormField<String>(
-                  key: ValueKey(_selectedCategory),
-                  initialValue: _selectedCategory,
-                  decoration: const InputDecoration(
-                    labelText: 'Kategori',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.category),
-                  ),
-                  items:
-                      (_type == TransactionType.income
-                              ? _incomeCategories
-                              : _expenseCategories)
-                          .map(
-                            (category) => DropdownMenuItem<String>(
-                              value: category,
-                              child: Text(category),
-                            ),
-                          )
-                          .toList(),
-                  onChanged: (value) {
-                    if (value != null) {
-                      setState(() {
-                        _selectedCategory = value;
-                      });
-                    }
-                  },
-                  validator: (value) => value == null ? 'Pilih kategori' : null,
-                ),
-                const SizedBox(height: 16),
-
-                // Date
-                InkWell(
-                  onTap: () async {
-                    final now = DateTime.now();
-                    final picked = await showDatePicker(
-                      context: context,
-                      // A cash transaction records money that has already
-                      // moved, so future dates aren't a valid entry -- they
-                      // used to silently count toward "today's" balance.
-                      initialDate: _selectedDate.isAfter(now)
-                          ? now
-                          : _selectedDate,
-                      firstDate: DateTime(2020),
-                      lastDate: now,
-                    );
-                    if (picked != null) {
-                      setState(() {
-                        _selectedDate = picked;
-                      });
-                    }
-                  },
-                  child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Tanggal',
-                      border: OutlineInputBorder(),
-                      suffixIcon: Icon(Icons.calendar_today),
-                    ),
-                    child: Text(
-                      DateFormat('dd MMMM yyyy', 'id_ID').format(_selectedDate),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // Description
-                TextFormField(
-                  controller: _descriptionController,
-                  decoration: const InputDecoration(
-                    labelText: 'Keterangan (Opsional)',
-                    border: OutlineInputBorder(),
-                  ),
-                  maxLines: 2,
-                ),
-                const SizedBox(height: 16),
-
-                // Proof Image
-                Container(
-                  height: 150,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: Colors.grey),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: _buildProofImagesList(),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '${_proofPaths.length + _proofUrls.length} / 10 foto dipilih',
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-
-                const SizedBox(height: 24),
-
-                // Submit Button
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: FilledButton(
-                    onPressed: _isSubmitting ? null : _submitForm,
-                    child: _isSubmitting
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : Text(
-                            widget.transaction == null
-                                ? 'Simpan Transaksi'
-                                : 'Update Transaksi',
-                          ),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
+        ],
       ),
     );
   }
 
   void _submitForm() {
     if (_isSubmitting) return;
-    if (_formKey.currentState!.validate()) {
-      // Robust parsing: replace comma with dot for decimal compatibility
-      final cleanAmountText = _amountController.text.replaceAll(',', '.');
-      final amount = double.tryParse(cleanAmountText);
-
-      if (amount == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Format nominal tidak valid')),
-        );
-        return;
-      }
+    if (validateForm(_formKey)) {
+      final amount = parseRupiah(_amountController.text);
+      if (amount == null) return;
       setState(() => _isSubmitting = true);
 
       final transaction = Transaction(
@@ -671,4 +531,71 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
       // context.pop(); // Di-handle oleh BlocListener
     }
   }
+}
+
+/// What the balance becomes, so a wrong type or an extra zero stands out
+/// before it is saved.
+class _BalanceAfter extends StatelessWidget {
+  const _BalanceAfter({
+    required this.original,
+    required this.type,
+    required this.amount,
+  });
+
+  final Transaction? original;
+  final TransactionType type;
+  final TextEditingController amount;
+
+  static double _effect(TransactionType type, double amount) =>
+      type == TransactionType.income ? amount : -amount;
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<TransactionBloc, TransactionState>(
+        builder: (context, state) {
+          if (state is! TransactionLoaded) return const SizedBox.shrink();
+          final before = original;
+          final balance = state.totalBalance;
+          return ValueListenableBuilder(
+            valueListenable: amount,
+            builder: (context, value, _) {
+              final after =
+                  balance -
+                  (before == null ? 0 : _effect(before.type, before.amount)) +
+                  _effect(type, parseRupiah(value.text) ?? 0);
+              return Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: AppColors.primarySoft,
+                  borderRadius: BorderRadius.circular(AppRadii.lg),
+                ),
+                child: AppStack(
+                  gap: 10,
+                  children: [
+                    Text(
+                      'Saldo setelah disimpan',
+                      style: AppFonts.body(15, weight: FontWeight.w600),
+                    ),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        formatRupiah(after),
+                        style: AppFonts.heading(
+                          26,
+                          color: after < 0 ? AppColors.danger : AppColors.ink,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      'Saldo sekarang ${formatRupiah(balance)}',
+                      style: AppFonts.body(14, color: AppColors.muted),
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      );
 }

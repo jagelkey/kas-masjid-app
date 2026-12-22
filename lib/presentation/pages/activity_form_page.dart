@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:go_router/go_router.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as domain_status;
 import 'package:masjid_app/domain/entities/activity.dart';
 import 'package:masjid_app/presentation/blocs/activity/activity_bloc.dart';
-import 'package:intl/intl.dart';
+import 'package:masjid_app/presentation/utils/dates.dart';
+import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/app_layout.dart';
 
 class ActivityFormPage extends StatefulWidget {
   final Activity? activity;
@@ -45,9 +46,7 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
     if (activity != null) {
       _selectedDate = activity.date;
       _selectedTime = TimeOfDay.fromDateTime(activity.date);
-      _selectedType = _types.contains(activity.type)
-          ? activity.type
-          : 'Pengajian';
+      _selectedType = activity.type;
     } else {
       _selectedDate = DateTime.now();
       _selectedTime = TimeOfDay.now();
@@ -63,147 +62,116 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
     super.dispose();
   }
 
+  Future<void> _pickDate() async {
+    final date = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+    );
+    if (date != null) setState(() => _selectedDate = date);
+  }
+
+  Future<void> _pickTime() async {
+    final time = await showTimePicker(
+      context: context,
+      initialTime: _selectedTime,
+    );
+    if (time != null) setState(() => _selectedTime = time);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final editing = widget.activity != null;
+    final compact = AppSize.of(context).isCompact;
     return BlocListener<ActivityBloc, ActivityState>(
       listener: (context, state) {
         // Only results of THIS form's save.
         if (!_isSubmitting) return;
         if (state is ActivityOperationSuccess) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(state.operationMessage)));
-          if (mounted) context.pop();
+          showAppMessage(context, state.operationMessage);
+          if (mounted) AppPage.goBack(context, '/activities');
         } else if (state is ActivityOperationFailure) {
           setState(() => _isSubmitting = false);
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(state.operationMessage)));
+          showAppMessage(context, state.operationMessage, error: true);
         }
       },
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(
-            widget.activity == null ? 'Tambah Kegiatan' : 'Edit Kegiatan',
+      child: Form(
+        key: _formKey,
+        child: AppPage(
+          title: editing ? 'Ubah kegiatan' : 'Tambah kegiatan',
+          backTo: '/activities',
+          maxWidth: 720,
+          bottomBar: AppFormBar(
+            label: editing ? 'Simpan perubahan' : 'Simpan kegiatan',
+            busy: _isSubmitting,
+            onPressed: _submit,
+            onCancel: () => AppPage.goBack(context, '/activities'),
           ),
-        ),
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.all(16.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              children: [
-                TextFormField(
-                  controller: _titleController,
-                  decoration: const InputDecoration(labelText: 'Nama Kegiatan'),
-                  validator: (v) => v!.isEmpty ? 'Wajib diisi' : null,
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  key: ValueKey(_selectedType),
-                  isExpanded: true,
-                  initialValue: _selectedType,
-                  decoration: const InputDecoration(
-                    labelText: 'Jenis Kegiatan',
+          slivers: (context, width) => [
+            sliverBox(
+              AppFormCard(
+                children: [
+                  AppTextField(
+                    label: 'Nama kegiatan',
+                    controller: _titleController,
+                    textCapitalization: TextCapitalization.words,
+                    validator: (v) =>
+                        v!.isEmpty ? 'Nama kegiatan wajib diisi' : null,
                   ),
-                  items: _types
-                      .map(
-                        (e) =>
-                            DropdownMenuItem<String>(value: e, child: Text(e)),
-                      )
-                      .toList(),
-                  onChanged: (value) {
-                    if (value != null) setState(() => _selectedType = value);
-                  },
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: InkWell(
-                        onTap: () async {
-                          final date = await showDatePicker(
-                            context: context,
-                            initialDate: _selectedDate,
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2030),
-                          );
-                          if (date != null) {
-                            setState(() => _selectedDate = date);
-                          }
-                        },
-                        child: InputDecorator(
-                          decoration: const InputDecoration(
-                            labelText: 'Tanggal',
-                            suffixIcon: Icon(Icons.calendar_today),
-                          ),
-                          child: Text(
-                            DateFormat('dd MMM yyyy').format(_selectedDate),
-                          ),
-                        ),
+                  AppChipsField<String>(
+                    label: 'Jenis kegiatan',
+                    options: [
+                      for (final type in _types) AppOption(type, type),
+                      // An older record can carry a type no longer offered.
+                      if (!_types.contains(_selectedType))
+                        AppOption(_selectedType, _selectedType),
+                    ],
+                    value: _selectedType,
+                    onChanged: (value) => setState(() => _selectedType = value),
+                  ),
+                  AppColumns(
+                    width: width,
+                    breakpoint: 320,
+                    gap: 12,
+                    leftFlex: 3,
+                    rightFlex: 2,
+                    left: [
+                      AppPickerField(
+                        label: 'Tanggal',
+                        value: compact
+                            ? shortDate(_selectedDate)
+                            : fullDate(_selectedDate),
+                        onTap: _pickDate,
                       ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: InkWell(
-                        onTap: () async {
-                          final time = await showTimePicker(
-                            context: context,
-                            initialTime: _selectedTime,
-                          );
-                          if (time != null) {
-                            setState(() => _selectedTime = time);
-                          }
-                        },
-                        child: InputDecorator(
-                          decoration: const InputDecoration(
-                            labelText: 'Jam',
-                            suffixIcon: Icon(Icons.access_time),
-                          ),
-                          child: Text(_selectedTime.format(context)),
-                        ),
+                    ],
+                    right: [
+                      AppPickerField(
+                        label: 'Jam',
+                        value: _selectedTime.format(context),
+                        icon: Icons.schedule_rounded,
+                        onTap: _pickTime,
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _picController,
-                  decoration: const InputDecoration(
-                    labelText: 'Penanggung Jawab',
+                    ],
                   ),
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _descriptionController,
-                  decoration: const InputDecoration(labelText: 'Deskripsi'),
-                  maxLines: 3,
-                ),
-                const SizedBox(height: 24),
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: FilledButton(
-                    onPressed: _isSubmitting ? null : _submit,
-                    child: _isSubmitting
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : Text(
-                            widget.activity == null
-                                ? 'Simpan Kegiatan'
-                                : 'Update Kegiatan',
-                          ),
+                  AppTextField(
+                    label: 'Penanggung jawab',
+                    optional: true,
+                    controller: _picController,
+                    icon: Icons.person_outline_rounded,
+                    textCapitalization: TextCapitalization.words,
                   ),
-                ),
-              ],
+                  AppTextField(
+                    label: 'Deskripsi',
+                    optional: true,
+                    controller: _descriptionController,
+                    maxLines: 4,
+                    textCapitalization: TextCapitalization.sentences,
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -211,7 +179,7 @@ class _ActivityFormPageState extends State<ActivityFormPage> {
 
   void _submit() {
     if (_isSubmitting) return;
-    if (_formKey.currentState!.validate()) {
+    if (validateForm(_formKey)) {
       setState(() => _isSubmitting = true);
       final dateTime = DateTime(
         _selectedDate.year,

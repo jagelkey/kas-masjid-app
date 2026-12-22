@@ -8,6 +8,12 @@ import 'package:injectable/injectable.dart';
 import 'package:masjid_app/domain/entities/transaction.dart';
 import 'package:masjid_app/domain/repositories/transaction_repository.dart';
 
+/// The whole calendar month [date] falls in.
+DateTimeRange monthRange(DateTime date) => DateTimeRange(
+  start: DateTime(date.year, date.month),
+  end: DateTime(date.year, date.month + 1, 0),
+);
+
 // Events
 abstract class TransactionEvent extends Equatable {
   const TransactionEvent();
@@ -220,9 +226,6 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
   ) async {
     emit(TransactionLoading());
 
-    // Default filter: All time or maybe this month? For now, let's keep it empty (all time)
-    // or we can initialize with current month if needed.
-
     await emit.forEach<List<Transaction>>(
       _repository.watchTransactions(), // Initial watch with no filters
       onData: (transactions) {
@@ -238,6 +241,7 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
     Emitter<TransactionState> emit,
   ) async {
     _lastTransactions = event.transactions;
+    final previousMonth = monthRange(_computedFor);
     _computedFor = DateTime.now();
     try {
       final totalBalance = await _repository.getTotalBalance();
@@ -278,16 +282,22 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
       if (state is TransactionLoaded) {
         final currentState = state as TransactionLoaded;
         currentRange = currentState.filterDateRange;
+        // An app left open over midnight on the 1st: "this month" moves along.
+        if (currentRange == previousMonth) {
+          currentRange = monthRange(_computedFor);
+        }
         currentType = currentState.filterType;
         currentCategory = currentState.filterCategory;
-        filtered = _applyFilterLogic(
+        filtered = filter(
           event.transactions,
           currentRange,
           currentType,
           currentCategory,
         );
       } else {
-        filtered = event.transactions;
+        // First load: the kas list opens on the current month.
+        currentRange = monthRange(_computedFor);
+        filtered = filter(event.transactions, currentRange, null, null);
       }
 
       emit(
@@ -319,7 +329,7 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
 
     if (state is TransactionLoaded) {
       final currentState = state as TransactionLoaded;
-      final filtered = _applyFilterLogic(
+      final filtered = filter(
         currentState.transactions,
         event.dateRange,
         event.type,
@@ -345,7 +355,8 @@ class TransactionBloc extends Bloc<TransactionEvent, TransactionState> {
     }
   }
 
-  List<Transaction> _applyFilterLogic(
+  /// Also used by the filter panel to preview how many rows a choice yields.
+  static List<Transaction> filter(
     List<Transaction> transactions,
     DateTimeRange? range,
     TransactionType? type,

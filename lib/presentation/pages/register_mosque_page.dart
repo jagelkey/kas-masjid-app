@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:masjid_app/core/constants/env.dart';
+import 'package:masjid_app/core/theme/app_theme.dart';
 import 'package:masjid_app/domain/entities/mosque_profile.dart';
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:masjid_app/presentation/blocs/profile/profile_bloc.dart';
+import 'package:masjid_app/presentation/widgets/app_components.dart';
+import 'package:masjid_app/presentation/widgets/app_layout.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
 
 class RegisterMosquePage extends StatefulWidget {
@@ -22,7 +25,6 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
-  bool _isPasswordVisible = false;
 
   // To track if we are in the process of saving profile after auth
   bool _isSavingProfile = false;
@@ -75,340 +77,244 @@ class _RegisterMosquePageState extends State<RegisterMosquePage> {
     super.dispose();
   }
 
-  AppBar _buildAppBar() => AppBar(
-    title: const Text(
-      'Daftar Masjid Baru',
-      style: TextStyle(fontWeight: FontWeight.bold),
-    ),
-    centerTitle: true,
-    backgroundColor: Colors.white,
-    foregroundColor: Colors.black87,
-    elevation: 0,
-    iconTheme: const IconThemeData(color: Colors.black87),
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    if (_checkingEligibility) {
-      return Scaffold(
-        backgroundColor: Colors.grey[50],
-        appBar: _buildAppBar(),
-        body: const Center(child: CircularProgressIndicator()),
-      );
-    }
-
-    if (_registrationBlocked) {
-      return Scaffold(
-        backgroundColor: Colors.grey[50],
-        appBar: _buildAppBar(),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.mosque_outlined, size: 48, color: Colors.grey[400]),
-                const SizedBox(height: 16),
-                const Text(
-                  'Masjid ini sudah terdaftar dan memiliki admin.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Silakan login, atau hubungi admin masjid untuk didaftarkan sebagai pengguna baru.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.grey[600]),
-                ),
-                const SizedBox(height: 24),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: () => context.go('/login'),
-                    child: const Text('Ke Halaman Login'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Scaffold(
-      backgroundColor: Colors.grey[50],
-      appBar: _buildAppBar(),
-      body: MultiBlocListener(
-        listeners: [
-          BlocListener<AuthBloc, AuthState>(
-            listener: (context, state) {
-              if (state is Authenticated || state is AuthOffline) {
-                // Auth success, now save mosque profile
-                setState(() {
-                  _isSavingProfile = true;
-                });
-                context.read<ProfileBloc>().add(
-                  SaveProfile(
-                    MosqueProfile(
-                      name: _mosqueNameController.text,
-                      address: _mosqueAddressController.text,
-                    ),
-                  ),
-                );
-              } else if (state is AuthError) {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(SnackBar(content: Text(state.message)));
-              }
-            },
-          ),
-          BlocListener<ProfileBloc, ProfileState>(
-            listener: (context, state) {
-              if (_isSavingProfile) {
-                if (state is ProfileLoaded) {
-                  // Both Auth and Profile Save successful
-                  context.go('/');
-                } else if (state is ProfileError) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        'Gagal menyimpan profil masjid: ${state.message}',
-                      ),
-                    ),
-                  );
-                  // Even if profile save fails, user is created, so maybe go to dashboard anyway?
-                  // Or let them retry? For now let's go to dashboard as fallback
-                  context.go('/');
-                }
-              }
-            },
-          ),
-        ],
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildSectionCard(
-                  title: 'Informasi Masjid',
-                  icon: Icons.mosque_outlined,
-                  children: [
-                    TextFormField(
-                      controller: _mosqueNameController,
-                      decoration: _buildInputDecoration(
-                        'Nama Masjid',
-                        Icons.home_filled,
-                      ),
-                      validator: (value) =>
-                          value!.isEmpty ? 'Nama masjid wajib diisi' : null,
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      controller: _mosqueAddressController,
-                      decoration: _buildInputDecoration(
-                        'Alamat Masjid',
-                        Icons.location_on_outlined,
-                      ),
-                      maxLines: 2,
-                      validator: (value) =>
-                          value!.isEmpty ? 'Alamat masjid wajib diisi' : null,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-                _buildSectionCard(
-                  title: 'Informasi Admin (Ketua)',
-                  icon: Icons.person_outline_rounded,
-                  children: [
-                    TextFormField(
-                      controller: _nameController,
-                      decoration: _buildInputDecoration(
-                        'Nama Lengkap Admin',
-                        Icons.badge_outlined,
-                      ),
-                      validator: (value) =>
-                          value!.isEmpty ? 'Nama admin wajib diisi' : null,
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      controller: _usernameController,
-                      decoration: _buildInputDecoration(
-                        'Username',
-                        Icons.alternate_email_rounded,
-                      ),
-                      validator: (value) {
-                        final username = value?.trim() ?? '';
-                        if (username.isEmpty) return 'Username wajib diisi';
-                        if (username.length < 3) {
-                          return 'Username minimal 3 karakter';
-                        }
-                        if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(username)) {
-                          return 'Username hanya boleh huruf, angka, dan underscore';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      controller: _emailController,
-                      decoration: _buildInputDecoration(
-                        'Email',
-                        Icons.email_outlined,
-                      ),
-                      validator: (value) {
-                        final email = value?.trim() ?? '';
-                        if (email.isEmpty) return 'Email wajib diisi';
-                        if (!RegExp(
-                          r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$',
-                        ).hasMatch(email)) {
-                          return 'Format email tidak valid';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      controller: _passwordController,
-                      obscureText: !_isPasswordVisible,
-                      decoration:
-                          _buildInputDecoration(
-                            'Password',
-                            Icons.lock_outline_rounded,
-                          ).copyWith(
-                            suffixIcon: IconButton(
-                              icon: Icon(
-                                _isPasswordVisible
-                                    ? Icons.visibility_rounded
-                                    : Icons.visibility_off_rounded,
-                                size: 20,
-                              ),
-                              onPressed: () => setState(
-                                () => _isPasswordVisible = !_isPasswordVisible,
-                              ),
-                            ),
-                          ),
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Password wajib diisi';
-                        }
-                        if (value.length < 6) {
-                          return 'Password minimal 6 karakter';
-                        }
-                        return null;
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 32),
-                BlocBuilder<AuthBloc, AuthState>(
-                  builder: (context, state) {
-                    if (state is AuthLoading || _isSavingProfile) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    return SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: () {
-                          if (_formKey.currentState!.validate()) {
-                            context.read<AuthBloc>().add(
-                              RegisterRequested(
-                                name: _nameController.text,
-                                username: _usernameController.text,
-                                email: _emailController.text,
-                                password: _passwordController.text,
-                                role: UserRole.admin,
-                              ),
-                            );
-                          }
-                        },
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: const Text(
-                          'Daftarkan Masjid',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 24),
-              ],
-            ),
-          ),
-        ),
+  void _submit() {
+    if (!validateForm(_formKey)) return;
+    context.read<AuthBloc>().add(
+      RegisterRequested(
+        name: _nameController.text,
+        username: _usernameController.text,
+        email: _emailController.text,
+        password: _passwordController.text,
+        role: UserRole.admin,
       ),
     );
   }
 
-  Widget _buildSectionCard({
-    required String title,
-    required IconData icon,
-    required List<Widget> children,
-  }) {
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: Colors.grey.shade200),
-      ),
-      color: Colors.white,
-      child: Padding(
-        padding: const EdgeInsets.all(20.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(8),
+  @override
+  Widget build(BuildContext context) {
+    if (_checkingEligibility || _registrationBlocked) {
+      return AppPage(
+        title: 'Daftarkan masjid',
+        backTo: '/login',
+        maxWidth: 720,
+        slivers: (context, width) => [
+          sliverFill(
+            _checkingEligibility
+                ? const Center(child: CircularProgressIndicator())
+                : AppEmptyState(
+                    icon: Icons.mosque_outlined,
+                    title: 'Masjid ini sudah punya admin',
+                    message:
+                        'Silakan masuk, atau minta admin masjid menambahkan '
+                        'Anda sebagai pengguna.',
+                    action: FilledButton(
+                      onPressed: () => context.go('/login'),
+                      child: const Text('Ke halaman masuk'),
+                    ),
                   ),
-                  child: Icon(icon, color: Colors.green, size: 20),
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black87,
+          ),
+        ],
+      );
+    }
+
+    return MultiBlocListener(
+      listeners: [
+        BlocListener<AuthBloc, AuthState>(
+          listener: (context, state) {
+            if (state is Authenticated || state is AuthOffline) {
+              // Auth success, now save mosque profile
+              setState(() {
+                _isSavingProfile = true;
+              });
+              context.read<ProfileBloc>().add(
+                SaveProfile(
+                  MosqueProfile(
+                    name: _mosqueNameController.text,
+                    address: _mosqueAddressController.text,
                   ),
                 ),
-              ],
+              );
+            } else if (state is AuthError) {
+              showAppMessage(context, state.message, error: true);
+            }
+          },
+        ),
+        BlocListener<ProfileBloc, ProfileState>(
+          listener: (context, state) {
+            if (_isSavingProfile) {
+              if (state is ProfileLoaded) {
+                // Both Auth and Profile Save successful
+                context.go('/');
+              } else if (state is ProfileError) {
+                showAppMessage(
+                  context,
+                  'Gagal menyimpan profil masjid: ${state.message}',
+                  error: true,
+                );
+                // The account exists at this point; the profile can still be
+                // filled in from Pengaturan.
+                context.go('/');
+              }
+            }
+          },
+        ),
+      ],
+      child: Form(
+        key: _formKey,
+        child: AppPage(
+          title: 'Daftarkan masjid',
+          backTo: '/login',
+          maxWidth: 720,
+          bottomBar: BlocBuilder<AuthBloc, AuthState>(
+            builder: (context, state) => AppFormBar(
+              label: 'Daftarkan masjid',
+              busyLabel: 'Mendaftarkan...',
+              busy: state is AuthLoading || _isSavingProfile,
+              onPressed: _submit,
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 16.0),
-              child: Divider(height: 1),
-            ),
-            ...children,
+          ),
+          slivers: (context, width) => [
+            sliverBox(_buildMosqueCard(), bottom: 16),
+            sliverBox(_buildAdminCard(width)),
           ],
         ),
       ),
     );
   }
 
-  InputDecoration _buildInputDecoration(String label, IconData icon) {
-    return InputDecoration(
-      labelText: label,
-      prefixIcon: Icon(icon, size: 20),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide.none,
+  Widget _buildMosqueCard() => AppCard(
+    child: AppStack(
+      children: [
+        const _CardTitle(icon: Icons.mosque_outlined, title: 'Data masjid'),
+        AppTextField(
+          label: 'Nama masjid',
+          controller: _mosqueNameController,
+          hint: 'Contoh: Masjid Al-Ikhlas',
+          textCapitalization: TextCapitalization.words,
+          textInputAction: TextInputAction.next,
+          validator: (value) =>
+              value!.isEmpty ? 'Nama masjid wajib diisi' : null,
+        ),
+        AppTextField(
+          label: 'Alamat masjid',
+          controller: _mosqueAddressController,
+          hint: 'Jalan, kelurahan, kota',
+          maxLines: 2,
+          textCapitalization: TextCapitalization.words,
+          validator: (value) =>
+              value!.isEmpty ? 'Alamat masjid wajib diisi' : null,
+        ),
+      ],
+    ),
+  );
+
+  Widget _buildAdminCard(double width) {
+    final username = AppTextField(
+      label: 'Username',
+      controller: _usernameController,
+      help: 'Minimal 3 karakter: huruf, angka, garis bawah',
+      textInputAction: TextInputAction.next,
+      validator: (value) {
+        final username = value?.trim() ?? '';
+        if (username.isEmpty) return 'Username wajib diisi';
+        if (username.length < 3) {
+          return 'Username minimal 3 karakter';
+        }
+        if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(username)) {
+          return 'Username hanya boleh huruf, angka, dan garis bawah';
+        }
+        return null;
+      },
+    );
+    final email = AppTextField(
+      label: 'Email',
+      controller: _emailController,
+      hint: 'nama@email.com',
+      keyboardType: TextInputType.emailAddress,
+      textInputAction: TextInputAction.next,
+      autofillHints: const [AutofillHints.email],
+      validator: (value) {
+        final email = value?.trim() ?? '';
+        if (email.isEmpty) return 'Email wajib diisi';
+        if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(email)) {
+          return 'Format email tidak valid';
+        }
+        return null;
+      },
+    );
+    return AppCard(
+      child: AppStack(
+        children: [
+          const _CardTitle(
+            icon: Icons.admin_panel_settings_outlined,
+            title: 'Akun admin pertama',
+            subtitle: 'Admin bisa menambah pengurus lain setelah ini.',
+          ),
+          AppTextField(
+            label: 'Nama lengkap',
+            controller: _nameController,
+            icon: Icons.person_outline_rounded,
+            textCapitalization: TextCapitalization.words,
+            textInputAction: TextInputAction.next,
+            autofillHints: const [AutofillHints.name],
+            validator: (value) =>
+                value!.isEmpty ? 'Nama admin wajib diisi' : null,
+          ),
+          AppColumns(
+            width: width,
+            breakpoint: 560,
+            gap: 16,
+            left: [username],
+            right: [email],
+          ),
+          AppTextField(
+            label: 'Kata sandi',
+            controller: _passwordController,
+            icon: Icons.lock_outline_rounded,
+            password: true,
+            help: 'Minimal 6 karakter',
+            autofillHints: const [AutofillHints.newPassword],
+            validator: (value) {
+              if (value == null || value.isEmpty) {
+                return 'Kata sandi wajib diisi';
+              }
+              if (value.length < 6) {
+                return 'Kata sandi minimal 6 karakter';
+              }
+              return null;
+            },
+          ),
+        ],
       ),
-      filled: true,
-      fillColor: Colors.grey[50],
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
     );
   }
+}
+
+class _CardTitle extends StatelessWidget {
+  const _CardTitle({required this.icon, required this.title, this.subtitle});
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      AppIconTile(icon),
+      const SizedBox(width: 12),
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(title, style: AppFonts.heading(18)),
+            ),
+            if (subtitle != null)
+              Text(subtitle!, style: AppFonts.body(14, color: AppColors.muted)),
+          ],
+        ),
+      ),
+    ],
+  );
 }

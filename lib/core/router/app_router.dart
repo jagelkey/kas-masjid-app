@@ -157,9 +157,11 @@ final appRouter = GoRouter(
     ),
     ShellRoute(
       navigatorKey: _shellNavigatorKey,
-      builder: (context, state, child) {
-        return MainPage(child: child);
-      },
+      // Forms and detail pages stay inside the shell so the rail/sidebar keeps
+      // its place on larger screens; MainPage hides the bottom navigation for
+      // them on phones.
+      builder: (context, state, child) =>
+          MainPage(path: state.uri.path, child: child),
       routes: [
         GoRoute(
           path: '/',
@@ -173,12 +175,10 @@ final appRouter = GoRouter(
           routes: [
             GoRoute(
               path: 'add',
-              parentNavigatorKey: _rootNavigatorKey, // Full screen
               builder: (context, state) => const TransactionFormPage(),
             ),
             GoRoute(
               path: 'edit',
-              parentNavigatorKey: _rootNavigatorKey,
               redirect: _requireExtra<Transaction>('/transactions'),
               builder: (context, state) {
                 final transaction = state.extra as Transaction;
@@ -194,12 +194,10 @@ final appRouter = GoRouter(
           routes: [
             GoRoute(
               path: 'add',
-              parentNavigatorKey: _rootNavigatorKey,
               builder: (context, state) => const ActivityFormPage(),
             ),
             GoRoute(
               path: 'edit',
-              parentNavigatorKey: _rootNavigatorKey,
               redirect: _requireExtra<Activity>('/activities'),
               builder: (context, state) {
                 final activity = state.extra as Activity;
@@ -215,17 +213,14 @@ final appRouter = GoRouter(
           routes: [
             GoRoute(
               path: 'packages',
-              parentNavigatorKey: _rootNavigatorKey,
               builder: (context, state) => const QurbanPackageSettingsPage(),
             ),
             GoRoute(
               path: 'participant/add',
-              parentNavigatorKey: _rootNavigatorKey,
               builder: (context, state) => const QurbanParticipantFormPage(),
             ),
             GoRoute(
               path: 'participant/edit',
-              parentNavigatorKey: _rootNavigatorKey,
               redirect: _requireExtra<QurbanParticipant>('/qurban'),
               builder: (context, state) {
                 final participant = state.extra as QurbanParticipant;
@@ -234,7 +229,6 @@ final appRouter = GoRouter(
             ),
             GoRoute(
               path: 'participant/detail',
-              parentNavigatorKey: _rootNavigatorKey,
               redirect: _requireExtra<QurbanParticipantProgress>('/qurban'),
               builder: (context, state) {
                 final progress = state.extra as QurbanParticipantProgress;
@@ -243,7 +237,6 @@ final appRouter = GoRouter(
             ),
             GoRoute(
               path: 'payment/add',
-              parentNavigatorKey: _rootNavigatorKey,
               redirect: _requireExtra<QurbanParticipant>('/qurban'),
               builder: (context, state) {
                 final participant = state.extra as QurbanParticipant;
@@ -252,7 +245,6 @@ final appRouter = GoRouter(
             ),
             GoRoute(
               path: 'payment/edit',
-              parentNavigatorKey: _rootNavigatorKey,
               redirect: _requireExtra<QurbanPaymentFormArgs>('/qurban'),
               builder: (context, state) {
                 final args = state.extra as QurbanPaymentFormArgs;
@@ -271,22 +263,18 @@ final appRouter = GoRouter(
           routes: [
             GoRoute(
               path: 'edit-profile',
-              parentNavigatorKey: _rootNavigatorKey,
               builder: (context, state) => const EditProfilePage(),
             ),
             GoRoute(
               path: 'users',
-              parentNavigatorKey: _rootNavigatorKey,
               builder: (context, state) => const UserListPage(),
             ),
             GoRoute(
               path: 'audit-logs',
-              parentNavigatorKey: _rootNavigatorKey,
               builder: (context, state) => const AuditLogPage(),
             ),
             GoRoute(
               path: 'sync',
-              parentNavigatorKey: _rootNavigatorKey,
               builder: (context, state) => const SyncCenterPage(),
             ),
           ],

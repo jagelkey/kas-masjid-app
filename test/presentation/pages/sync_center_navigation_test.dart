@@ -61,12 +61,12 @@ void main() {
 
   // Tile title -> the route it must open. Order mirrors the page.
   const expectedRoutes = <String, String>{
-    'Transaksi Kas': '/transactions',
+    'Transaksi kas': '/transactions',
     'Kegiatan': '/activities',
     'Qurban': '/qurban',
-    'Profil Masjid': '/settings',
+    'Profil masjid': '/settings',
     'Pengguna': '/settings/users',
-    'Audit Log': '/settings/audit-logs',
+    'Log aktivitas': '/settings/audit-logs',
   };
 
   expectedRoutes.forEach((title, path) {
