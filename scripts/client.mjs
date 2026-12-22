@@ -23,7 +23,8 @@
 //    node scripts/client.mjs release <slug> [opsi terbit_update] --jalankan
 //        Terbitkan APK ke pembaruan otomatis (lihat docs/PEMBARUAN_OTOMATIS.md)
 //    node scripts/client.mjs list               daftar klien
-//    node scripts/client.mjs clean              hapus cache build & APK versi lama
+//    node scripts/client.mjs clean              hapus sampah build & APK lama (build tetap cepat)
+//    node scripts/client.mjs clean --all        + cache Gradle/Flutter (build berikutnya lambat)
 //
 //  Hanya SUPABASE_URL + SUPABASE_ANON_KEY yang boleh masuk APK. Password DB
 //  dan access token tetap di mesin ini.
@@ -79,8 +80,13 @@ export function refDariOutput(teks) {
   return m ? m[1] : null;
 }
 
+/** Key publik untuk app: `anon` lama, atau `sb_publishable_` (Supabase menghapus
+ *  anon di awal 2027 dan project baru bisa tidak memilikinya). Tidak pernah
+ *  mengembalikan key rahasia. */
 export function anonKeyDari(daftar) {
-  const k = (Array.isArray(daftar) ? daftar : []).find((x) => x?.name === "anon" && x?.api_key);
+  const l = Array.isArray(daftar) ? daftar : [];
+  const k = l.find((x) => x?.name === "anon" && x?.api_key)
+    ?? l.find((x) => x?.type === "publishable" && x?.api_key?.startsWith("sb_publishable_"));
   return k ? k.api_key : null;
 }
 
@@ -435,10 +441,16 @@ async function doctor() {
   if (bermasalah) gagal(`${bermasalah} masalah perlu diperbaiki.`);
 }
 
-function bersihkan() {
-  for (const d of ["build", join(".dart_tool", "flutter_build"), join("android", ".gradle"), join("android", ".kotlin")]) {
-    rmSync(join(akar, d), { recursive: true, force: true });
-  }
+/** Folder yang dibuang "clean". Bawaan hanya sampah yang tidak dipakai build
+ *  berikutnya; [semua] membuang juga cache Gradle/Flutter. */
+export function folderBersih(semua = false) {
+  return semua
+    ? ["build", ".dart_tool/flutter_build", "android/.gradle", "android/.kotlin"]
+    : ["build/app/outputs", "build/test_cache", "build/unit_test_assets", "build/web", "build/reports"];
+}
+
+function bersihkan(opt) {
+  for (const d of folderBersih(!!opt.all)) rmSync(join(akar, d), { recursive: true, force: true });
   for (const s of isiFolder(dirDist)) {
     rmSync(join(dirDist, s, "web"), { recursive: true, force: true });
     hapusApkLama(s);
@@ -452,7 +464,7 @@ export async function main(argv = process.argv.slice(2)) {
   switch (cmd) {
     case "new": return klienBaru(pos[0], opt);
     case "doctor": return doctor();
-    case "clean": return bersihkan();
+    case "clean": return bersihkan(opt);
     case "migrate": {
       const target = opt.all ? daftarKlien() : [pos[0] ?? gagal("Pakai: migrate <slug> | --all")];
       if (!target.length) gagal("Belum ada klien.");

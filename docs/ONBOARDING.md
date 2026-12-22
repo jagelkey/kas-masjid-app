@@ -64,9 +64,26 @@ node scripts/client.mjs release al-althaf --jalankan   # lihat docs/PEMBARUAN_OT
 Kode sumber hanya beberapa MB. Yang membengkak hanya artefak lokal yang bisa
 dibuat ulang (`build/`, `.dart_tool/`, `android/.gradle/`, `dist/`).
 
+| Folder | Isi | Aman dihapus? |
+|---|---|---|
+| `build/test_cache`, `build/web`, `build/app/outputs` | cache test, salinan hasil build | ya, `clean` |
+| `build/app/intermediates`, `.dart_tool/`, `android/.gradle/` | cache incremental | ya, `clean --all`; build berikutnya lambat |
+| `dist/<slug>/` | APK rilis terbaru tiap klien | simpan |
+| `clients/`, `.env`, `android/key.properties`, keystore | kredensial & kunci tanda tangan | **jangan**, cadangkan |
+
 ```powershell
-node scripts/client.mjs clean
+node scripts/client.mjs clean         # harian: build tetap cepat
+node scripts/client.mjs clean --all   # kosongkan total
 ```
 
 APK versi terbaru tiap klien tetap disimpan; `build` otomatis menghapus versi
-lama. Build pertama sesudah `clean` lebih lama karena cache disusun ulang.
+lama.
+
+## Key Supabase (anon → publishable)
+
+Supabase menghapus key `anon`/`service_role` pada awal 2027. `new` sudah
+memakai key `publishable` bila `anon` tidak ada. Klien lama **jangan** dimatikan
+key legacy-nya sebelum `SUPABASE_ANON_KEY` di `clients/<slug>/client.env` diganti
+key publishable, APK + web dibangun ulang, dan semua HP sudah memperbarui.
+Sesudah klien baru pertama dibuat, coba tambah satu pengguna dari app untuk
+memastikan Edge Function `admin-users` menerima login project tersebut.

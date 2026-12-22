@@ -42,7 +42,7 @@ deploy function, build, rilis): **[docs/ONBOARDING.md](docs/ONBOARDING.md)**.
 node scripts/client.mjs doctor                # cek mesin siap onboarding
 node scripts/client.mjs new <slug>            # masjid baru, otomatis penuh
 node scripts/client.mjs migrate --all         # dorong migrasi ke semua klien
-node scripts/client.mjs clean                 # hapus cache build & APK versi lama
+node scripts/client.mjs clean                 # hapus sampah build & APK lama
 ```
 
 Skema ada di `supabase/migrations/` (sumber kebenaran);
