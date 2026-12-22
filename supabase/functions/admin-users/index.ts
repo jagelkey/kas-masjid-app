@@ -110,13 +110,25 @@ async function usernameTaken(
 
 const USERNAME_TAKEN_MESSAGE = "Username sudah dipakai pengguna lain";
 
+// Project tanpa key legacy tidak punya SUPABASE_SERVICE_ROLE_KEY; pakai secret
+// key baru ({"default": "sb_secret_..."}) yang disuntikkan Supabase.
+function adminKey(): string | undefined {
+  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (legacy) return legacy;
+  try {
+    return JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}").default;
+  } catch {
+    return undefined;
+  }
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const serviceRoleKey = adminKey();
 
   if (!supabaseUrl || !serviceRoleKey) {
     return jsonResponse(

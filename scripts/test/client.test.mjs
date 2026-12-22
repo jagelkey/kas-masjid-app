@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig,
+  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig, folderBersih,
 } from "../client.mjs";
+import { readdirSync } from "node:fs";
 
 test("parseEnv/formatEnv round-trip, abaikan komentar", () => {
   const e = parseEnv("# c\nA=1\nB = \"x y\"\n");
@@ -32,6 +33,26 @@ test("anonKeyDari", () => {
   assert.equal(anonKeyDari([{ name: "service_role", api_key: "s" }, { name: "anon", api_key: "a" }]), "a");
   assert.equal(anonKeyDari([{ name: "anon", api_key: null }]), null);
   assert.equal(anonKeyDari(null), null);
+});
+
+test("anonKeyDari: project tanpa anon memakai publishable, tidak pernah secret", () => {
+  const rahasia = { name: "default", type: "secret", api_key: "sb_secret_x" };
+  const publik = { name: "default", type: "publishable", api_key: "sb_publishable_x" };
+  assert.equal(anonKeyDari([rahasia, publik]), "sb_publishable_x");
+  assert.equal(anonKeyDari([rahasia]), null);
+  assert.equal(anonKeyDari([publik, { name: "anon", type: "legacy", api_key: "a" }]), "a");
+});
+
+test("folderBersih: bawaan menyisakan cache yang mempercepat build", () => {
+  for (const d of folderBersih()) assert.ok(d.startsWith("build/") && !d.includes("intermediates"), d);
+  assert.ok(folderBersih(true).includes("build"));
+});
+
+test("migrasi: versi (angka di depan nama berkas) unik", () => {
+  const berkas = readdirSync(new URL("../../supabase/migrations/", import.meta.url)).filter((f) => f.endsWith(".sql"));
+  const versi = berkas.map((f) => f.match(/^(\d+)_[a-z0-9_]+\.sql$/)?.[1]);
+  assert.ok(versi.every(Boolean), "nama harus <angka>_<nama>.sql");
+  assert.equal(new Set(versi).size, versi.length, "dua migrasi berversi sama ditolak Supabase");
 });
 
 test("dartDefines: hanya URL+anon (+UPDATE_REPO); tidak pernah rahasia", () => {
