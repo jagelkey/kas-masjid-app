@@ -32,6 +32,8 @@ import 'package:masjid_app/domain/entities/transaction.dart' as domain;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'support/remote_backend.dart';
+
 void main() {
   const supabaseUrl = String.fromEnvironment('TEST_SUPABASE_URL');
   const supabaseAnonKey = String.fromEnvironment('TEST_SUPABASE_ANON_KEY');
@@ -47,26 +49,33 @@ void main() {
   final marker = 'BACKEND_AUDIT_${DateTime.now().millisecondsSinceEpoch}';
   SupabaseClient? supabase;
 
-  // NOTE: we deliberately do NOT call TestWidgetsFlutterBinding.ensureInitialized()
-  // -- it routes every HttpClient request to a fake 400 response, which would
-  // block the real Supabase calls this suite exists to make. The real
-  // AuthLocalDatasource is safe to construct and use here without a mocked
-  // secure store because, while signed in, AuditLogRepositoryImpl resolves the
-  // actor from the online Supabase session and never reads secure storage.
+  // The real AuthLocalDatasource is safe to construct and use here without a
+  // mocked secure store because, while signed in, AuditLogRepositoryImpl
+  // resolves the actor from the online Supabase session and never reads secure
+  // storage.
 
-  ({
-    AppDatabase db,
-    SyncService sync,
-    TransactionRepositoryImpl tx,
-    ActivityRepositoryImpl act,
-    QurbanRepositoryImpl qurban,
-    MosqueProfileRepositoryImpl profile,
-  }) buildDevice() {
+  /// A fresh device that has finished its first sync, closed after the test.
+  Future<
+      ({
+        AppDatabase db,
+        SyncService sync,
+        TransactionRepositoryImpl tx,
+        ActivityRepositoryImpl act,
+        QurbanRepositoryImpl qurban,
+        MosqueProfileRepositoryImpl profile,
+      })> buildDevice() async {
     final db = AppDatabase(NativeDatabase.memory());
     final audit = AuditLogRepositoryImpl(db, AuthLocalDatasource());
+    final sync = SyncService(db);
+    addTearDown(() async {
+      sync.dispose();
+      await db.close();
+    });
+    final first = await syncNow(sync);
+    expect(first.errors, isEmpty, reason: 'the first sync must be clean');
     return (
       db: db,
-      sync: SyncService(db),
+      sync: sync,
       tx: TransactionRepositoryImpl(db, audit),
       act: ActivityRepositoryImpl(db, audit),
       qurban: QurbanRepositoryImpl(db, audit),
@@ -81,6 +90,7 @@ void main() {
           'SUPABASE_URL/ANON_KEY).');
       return;
     }
+    useRealNetwork();
     SharedPreferences.setMockInitialValues({});
     await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
     supabase = Supabase.instance.client;
@@ -116,8 +126,7 @@ void main() {
   test('PUSH: every entity created via the real repositories reaches Supabase',
       () async {
     if (!hasRemoteConfig) return;
-    final d = buildDevice();
-    addTearDown(() => d.db.close());
+    final d = await buildDevice();
 
     // --- create one of each through the ACTUAL app code paths ---
     await d.tx.addTransaction(domain.Transaction(
@@ -146,15 +155,16 @@ void main() {
       startMonth: DateTime.now(),
       monthlyAmount: 250000,
     ));
-    final participant =
-        (await d.qurban.getParticipantProgress()).single.participant;
+    final participant = (await d.qurban.getParticipantProgress())
+        .map((p) => p.participant)
+        .singleWhere((p) => p.name == marker);
     await d.qurban.addPayment(q.QurbanPayment(
       participantId: participant.id!,
       amount: 250000,
       paymentDate: DateTime.now(),
     ));
 
-    final result = await d.sync.syncData();
+    final result = await syncNow(d.sync);
     if (!result.isSuccess) debugPrint('sync errors: ${result.errors}');
     expect(result.isSuccess, isTrue,
         reason: 'a clean push of every entity must report no errors');
@@ -217,12 +227,7 @@ void main() {
 
   test('PULL: a fresh device pulls every entity back down', () async {
     if (!hasRemoteConfig) return;
-    final d = buildDevice();
-    addTearDown(() => d.db.close());
-
-    final result = await d.sync.syncData();
-    if (!result.isSuccess) debugPrint('pull errors: ${result.errors}');
-    expect(result.isSuccess, isTrue);
+    final d = await buildDevice();
 
     final txs = await (d.db.select(d.db.transactions)
           ..where((t) => t.category.equals(marker)))
@@ -261,8 +266,7 @@ void main() {
   test('STORAGE + mosque push: proof image uploads; profile push is a safe no-op',
       () async {
     if (!hasRemoteConfig) return;
-    final d = buildDevice();
-    addTearDown(() => d.db.close());
+    final d = await buildDevice();
 
     // 1. proof image -> proofs bucket, and proof_url set on the transaction row
     final tmp = await File(
@@ -286,7 +290,7 @@ void main() {
       date: DateTime.now(),
       proofPaths: [tmp.path],
     ));
-    final r1 = await d.sync.syncData();
+    final r1 = await syncNow(d.sync);
     expect(r1.isSuccess, isTrue, reason: 'proof upload sync must succeed');
 
     final proofTx = await supabase!
@@ -329,7 +333,7 @@ void main() {
       logoPath: original.logoPath,
       logoUrl: original.logoUrl,
     ));
-    final r2 = await d.sync.syncData();
+    final r2 = await syncNow(d.sync);
     expect(r2.isSuccess, isTrue, reason: 'mosque profile push must succeed');
     final after = await supabase!
         .from('mosque_profiles')
