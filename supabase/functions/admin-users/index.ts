@@ -260,7 +260,7 @@ serve(async (req) => {
       if (callerRole !== "admin") {
         const { data: targetProfile } = await admin
           .from("profiles")
-          .select("role")
+          .select("id, role")
           .eq("id", body.user_id)
           .maybeSingle();
         const targetRole = targetProfile?.role ?? "";
@@ -270,6 +270,16 @@ serve(async (req) => {
               success: false,
               error: "Only an admin can grant or modify an admin account",
             },
+            403,
+          );
+        }
+        // A ketua has no cash access; picking their own role would give it to
+        // them. Sending the current role back (a password change) is fine.
+        // Compare the id the database returns: it matches user_id in any
+        // spelling (upper case too), a string comparison would not.
+        if (targetProfile?.id === authData.user.id && body.role && role !== callerRole) {
+          return jsonResponse(
+            { success: false, error: "You cannot change your own role" },
             403,
           );
         }
