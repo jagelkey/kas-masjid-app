@@ -16,11 +16,15 @@ class SyncState extends Equatable {
   /// "Sinkronisasi berhasil" toast.
   final bool userInitiated;
 
+  /// The failure is only a dropped connection, which is retried by itself.
+  final bool networkOnly;
+
   const SyncState({
     this.isSyncing = false,
     this.isSuccess = true,
     this.errorMessages = const [],
     this.userInitiated = false,
+    this.networkOnly = false,
   });
 
   @override
@@ -29,6 +33,7 @@ class SyncState extends Equatable {
     isSuccess,
     errorMessages,
     userInitiated,
+    networkOnly,
   ];
 
   factory SyncState.initial() => const SyncState();
@@ -66,6 +71,7 @@ class SyncCubit extends Cubit<SyncState> {
           isSuccess: result.isSuccess,
           errorMessages: result.isSuccess ? const [] : result.errors,
           userInitiated: manual,
+          networkOnly: result.networkOnly,
         ),
       );
     });

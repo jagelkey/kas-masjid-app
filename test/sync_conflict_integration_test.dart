@@ -6,6 +6,8 @@ import 'package:drift/drift.dart' show Variable;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:masjid_app/core/network/retry_reads_client.dart';
 import 'package:masjid_app/core/constants/env.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
@@ -114,7 +116,12 @@ void main() {
     }
     useRealNetwork();
     SharedPreferences.setMockInitialValues({});
-    await Supabase.initialize(url: url, anonKey: anonKey);
+    await Supabase.initialize(
+      url: url,
+      anonKey: anonKey,
+      // As in main.dart.
+      httpClient: RetryReadsClient(http.Client()),
+    );
     supabase = Supabase.instance.client;
     await supabase.auth.signInWithPassword(email: email, password: password);
   });
