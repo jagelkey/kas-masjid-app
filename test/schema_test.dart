@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -149,6 +151,68 @@ void main() {
                 ),
               ),
           throwsA(anything),
+        );
+      },
+    );
+
+    test(
+      'upgrading from version 8 records the versions of synced rows',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('schema_v8');
+        addTearDown(() => dir.delete(recursive: true));
+        final file = File('${dir.path}/app.db');
+        const tables = [
+          'transactions',
+          'qurban_packages',
+          'qurban_participants',
+          'qurban_payments',
+          'activities',
+          'mosque_profiles',
+        ];
+
+        // A version 8 database: today's without server_version.
+        var old = AppDatabase(NativeDatabase(file));
+        final when = DateTime(2026, 1, 1, 10, 30);
+        for (final status in [
+          domain.SyncStatus.synced,
+          domain.SyncStatus.pendingUpdate,
+        ]) {
+          await old
+              .into(old.transactions)
+              .insert(
+                TransactionsCompanion.insert(
+                  type: domain.TransactionType.income,
+                  amount: 1000,
+                  category: status.name,
+                  date: when,
+                  syncStatus: Value(status),
+                  updatedAt: Value(when),
+                ),
+              );
+        }
+        for (final table in tables) {
+          await old.customStatement(
+            'ALTER TABLE $table DROP COLUMN server_version',
+          );
+        }
+        await old.customStatement('PRAGMA user_version = 8');
+        await old.close();
+
+        final upgraded = AppDatabase(NativeDatabase(file));
+        addTearDown(upgraded.close);
+        for (final table in tables) {
+          await upgraded
+              .customSelect('SELECT server_version FROM $table')
+              .get();
+        }
+        final rows = await upgraded.select(upgraded.transactions).get();
+        expect(
+          {for (final r in rows) r.category: r.serverVersion},
+          {
+            'synced': 's:${when.millisecondsSinceEpoch ~/ 1000}',
+            // Its updated_at is this phone's clock, not a server version.
+            'pendingUpdate': null,
+          },
         );
       },
     );
