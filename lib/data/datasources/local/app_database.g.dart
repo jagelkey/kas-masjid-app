@@ -2540,6 +2540,51 @@ class $UsersTable extends Users with TableInfo<$UsersTable, UserEntity> {
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $UsersTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localRevisionMeta = const VerificationMeta(
+    'localRevision',
+  );
+  @override
+  late final GeneratedColumn<int> localRevision = GeneratedColumn<int>(
+    'local_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _syncErrorMeta = const VerificationMeta(
+    'syncError',
+  );
+  @override
+  late final GeneratedColumn<String> syncError = GeneratedColumn<String>(
+    'sync_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _syncErrorRevisionMeta = const VerificationMeta(
+    'syncErrorRevision',
+  );
+  @override
+  late final GeneratedColumn<int> syncErrorRevision = GeneratedColumn<int>(
+    'sync_error_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _serverVersionMeta = const VerificationMeta(
+    'serverVersion',
+  );
+  @override
+  late final GeneratedColumn<String> serverVersion = GeneratedColumn<String>(
+    'server_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -2640,6 +2685,10 @@ class $UsersTable extends Users with TableInfo<$UsersTable, UserEntity> {
   );
   @override
   List<GeneratedColumn> get $columns => [
+    localRevision,
+    syncError,
+    syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     email,
@@ -2662,6 +2711,39 @@ class $UsersTable extends Users with TableInfo<$UsersTable, UserEntity> {
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('local_revision')) {
+      context.handle(
+        _localRevisionMeta,
+        localRevision.isAcceptableOrUnknown(
+          data['local_revision']!,
+          _localRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_error')) {
+      context.handle(
+        _syncErrorMeta,
+        syncError.isAcceptableOrUnknown(data['sync_error']!, _syncErrorMeta),
+      );
+    }
+    if (data.containsKey('sync_error_revision')) {
+      context.handle(
+        _syncErrorRevisionMeta,
+        syncErrorRevision.isAcceptableOrUnknown(
+          data['sync_error_revision']!,
+          _syncErrorRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('server_version')) {
+      context.handle(
+        _serverVersionMeta,
+        serverVersion.isAcceptableOrUnknown(
+          data['server_version']!,
+          _serverVersionMeta,
+        ),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
@@ -2718,6 +2800,22 @@ class $UsersTable extends Users with TableInfo<$UsersTable, UserEntity> {
   UserEntity map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return UserEntity(
+      localRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}local_revision'],
+      )!,
+      syncError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_error'],
+      ),
+      syncErrorRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}sync_error_revision'],
+      ),
+      serverVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_version'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -2771,6 +2869,10 @@ class $UsersTable extends Users with TableInfo<$UsersTable, UserEntity> {
 }
 
 class UserEntity extends DataClass implements Insertable<UserEntity> {
+  final int localRevision;
+  final String? syncError;
+  final int? syncErrorRevision;
+  final String? serverVersion;
   final int id;
   final String? remoteId;
   final String email;
@@ -2781,6 +2883,10 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
   final DateTime createdAt;
   final DateTime? updatedAt;
   const UserEntity({
+    required this.localRevision,
+    this.syncError,
+    this.syncErrorRevision,
+    this.serverVersion,
     required this.id,
     this.remoteId,
     required this.email,
@@ -2794,6 +2900,16 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['local_revision'] = Variable<int>(localRevision);
+    if (!nullToAbsent || syncError != null) {
+      map['sync_error'] = Variable<String>(syncError);
+    }
+    if (!nullToAbsent || syncErrorRevision != null) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
+    if (!nullToAbsent || serverVersion != null) {
+      map['server_version'] = Variable<String>(serverVersion);
+    }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
       map['remote_id'] = Variable<String>(remoteId);
@@ -2820,6 +2936,16 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
 
   UsersCompanion toCompanion(bool nullToAbsent) {
     return UsersCompanion(
+      localRevision: Value(localRevision),
+      syncError: syncError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncError),
+      syncErrorRevision: syncErrorRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(syncErrorRevision),
+      serverVersion: serverVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverVersion),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -2846,6 +2972,10 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return UserEntity(
+      localRevision: serializer.fromJson<int>(json['localRevision']),
+      syncError: serializer.fromJson<String?>(json['syncError']),
+      syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
+      serverVersion: serializer.fromJson<String?>(json['serverVersion']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       email: serializer.fromJson<String>(json['email']),
@@ -2863,6 +2993,10 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'localRevision': serializer.toJson<int>(localRevision),
+      'syncError': serializer.toJson<String?>(syncError),
+      'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
+      'serverVersion': serializer.toJson<String?>(serverVersion),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'email': serializer.toJson<String>(email),
@@ -2878,6 +3012,10 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
   }
 
   UserEntity copyWith({
+    int? localRevision,
+    Value<String?> syncError = const Value.absent(),
+    Value<int?> syncErrorRevision = const Value.absent(),
+    Value<String?> serverVersion = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     String? email,
@@ -2888,6 +3026,14 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
     DateTime? createdAt,
     Value<DateTime?> updatedAt = const Value.absent(),
   }) => UserEntity(
+    localRevision: localRevision ?? this.localRevision,
+    syncError: syncError.present ? syncError.value : this.syncError,
+    syncErrorRevision: syncErrorRevision.present
+        ? syncErrorRevision.value
+        : this.syncErrorRevision,
+    serverVersion: serverVersion.present
+        ? serverVersion.value
+        : this.serverVersion,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     email: email ?? this.email,
@@ -2900,6 +3046,16 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
   );
   UserEntity copyWithCompanion(UsersCompanion data) {
     return UserEntity(
+      localRevision: data.localRevision.present
+          ? data.localRevision.value
+          : this.localRevision,
+      syncError: data.syncError.present ? data.syncError.value : this.syncError,
+      syncErrorRevision: data.syncErrorRevision.present
+          ? data.syncErrorRevision.value
+          : this.syncErrorRevision,
+      serverVersion: data.serverVersion.present
+          ? data.serverVersion.value
+          : this.serverVersion,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       email: data.email.present ? data.email.value : this.email,
@@ -2917,6 +3073,10 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
   @override
   String toString() {
     return (StringBuffer('UserEntity(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('email: $email, ')
@@ -2932,6 +3092,10 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
 
   @override
   int get hashCode => Object.hash(
+    localRevision,
+    syncError,
+    syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     email,
@@ -2946,6 +3110,10 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is UserEntity &&
+          other.localRevision == this.localRevision &&
+          other.syncError == this.syncError &&
+          other.syncErrorRevision == this.syncErrorRevision &&
+          other.serverVersion == this.serverVersion &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.email == this.email &&
@@ -2958,6 +3126,10 @@ class UserEntity extends DataClass implements Insertable<UserEntity> {
 }
 
 class UsersCompanion extends UpdateCompanion<UserEntity> {
+  final Value<int> localRevision;
+  final Value<String?> syncError;
+  final Value<int?> syncErrorRevision;
+  final Value<String?> serverVersion;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<String> email;
@@ -2968,6 +3140,10 @@ class UsersCompanion extends UpdateCompanion<UserEntity> {
   final Value<DateTime> createdAt;
   final Value<DateTime?> updatedAt;
   const UsersCompanion({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.email = const Value.absent(),
@@ -2979,6 +3155,10 @@ class UsersCompanion extends UpdateCompanion<UserEntity> {
     this.updatedAt = const Value.absent(),
   });
   UsersCompanion.insert({
+    this.localRevision = const Value.absent(),
+    this.syncError = const Value.absent(),
+    this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required String email,
@@ -2990,6 +3170,10 @@ class UsersCompanion extends UpdateCompanion<UserEntity> {
     this.updatedAt = const Value.absent(),
   }) : email = Value(email);
   static Insertable<UserEntity> custom({
+    Expression<int>? localRevision,
+    Expression<String>? syncError,
+    Expression<int>? syncErrorRevision,
+    Expression<String>? serverVersion,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<String>? email,
@@ -3001,6 +3185,10 @@ class UsersCompanion extends UpdateCompanion<UserEntity> {
     Expression<DateTime>? updatedAt,
   }) {
     return RawValuesInsertable({
+      if (localRevision != null) 'local_revision': localRevision,
+      if (syncError != null) 'sync_error': syncError,
+      if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
+      if (serverVersion != null) 'server_version': serverVersion,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (email != null) 'email': email,
@@ -3014,6 +3202,10 @@ class UsersCompanion extends UpdateCompanion<UserEntity> {
   }
 
   UsersCompanion copyWith({
+    Value<int>? localRevision,
+    Value<String?>? syncError,
+    Value<int?>? syncErrorRevision,
+    Value<String?>? serverVersion,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<String>? email,
@@ -3025,6 +3217,10 @@ class UsersCompanion extends UpdateCompanion<UserEntity> {
     Value<DateTime?>? updatedAt,
   }) {
     return UsersCompanion(
+      localRevision: localRevision ?? this.localRevision,
+      syncError: syncError ?? this.syncError,
+      syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
+      serverVersion: serverVersion ?? this.serverVersion,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       email: email ?? this.email,
@@ -3040,6 +3236,18 @@ class UsersCompanion extends UpdateCompanion<UserEntity> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (localRevision.present) {
+      map['local_revision'] = Variable<int>(localRevision.value);
+    }
+    if (syncError.present) {
+      map['sync_error'] = Variable<String>(syncError.value);
+    }
+    if (syncErrorRevision.present) {
+      map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
+    if (serverVersion.present) {
+      map['server_version'] = Variable<String>(serverVersion.value);
+    }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
@@ -3075,6 +3283,10 @@ class UsersCompanion extends UpdateCompanion<UserEntity> {
   @override
   String toString() {
     return (StringBuffer('UsersCompanion(')
+          ..write('localRevision: $localRevision, ')
+          ..write('syncError: $syncError, ')
+          ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('email: $email, ')
@@ -7378,6 +7590,10 @@ typedef $$MosqueProfilesTableProcessedTableManager =
     >;
 typedef $$UsersTableCreateCompanionBuilder =
     UsersCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       required String email,
@@ -7390,6 +7606,10 @@ typedef $$UsersTableCreateCompanionBuilder =
     });
 typedef $$UsersTableUpdateCompanionBuilder =
     UsersCompanion Function({
+      Value<int> localRevision,
+      Value<String?> syncError,
+      Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       Value<String> email,
@@ -7409,6 +7629,26 @@ class $$UsersTableFilterComposer extends Composer<_$AppDatabase, $UsersTable> {
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -7469,6 +7709,26 @@ class $$UsersTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncError => $composableBuilder(
+    column: $table.syncError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -7524,6 +7784,24 @@ class $$UsersTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get localRevision => $composableBuilder(
+    column: $table.localRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncError =>
+      $composableBuilder(column: $table.syncError, builder: (column) => column);
+
+  GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
+    column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -7583,6 +7861,10 @@ class $$UsersTableTableManager
               $$UsersTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<String> email = const Value.absent(),
@@ -7594,6 +7876,10 @@ class $$UsersTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => UsersCompanion(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 email: email,
@@ -7606,6 +7892,10 @@ class $$UsersTableTableManager
               ),
           createCompanionCallback:
               ({
+                Value<int> localRevision = const Value.absent(),
+                Value<String?> syncError = const Value.absent(),
+                Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required String email,
@@ -7617,6 +7907,10 @@ class $$UsersTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
               }) => UsersCompanion.insert(
+                localRevision: localRevision,
+                syncError: syncError,
+                syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 email: email,

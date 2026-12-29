@@ -4,6 +4,7 @@ import 'package:get_it/get_it.dart';
 import 'package:masjid_app/core/services/admin_user_service.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
 import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
+import 'package:masjid_app/data/datasources/remote/sync_service.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as domain_status;
 import 'package:masjid_app/domain/entities/user.dart';
 import 'package:masjid_app/domain/repositories/user_repository.dart';
@@ -638,6 +639,8 @@ class _UserListPageState extends State<UserListPage> {
       }
 
       // 1. Update Password if provided (Online Only) for existing users
+      var base = user.serverVersion;
+      var passwordChanged = false;
       if (password.isNotEmpty &&
           user.syncStatus != domain_status.SyncStatus.pendingCreate.index) {
         if (!isOnline) {
@@ -652,26 +655,25 @@ class _UserListPageState extends State<UserListPage> {
         }
 
         if (user.remoteId != null) {
-          final result = await _adminUserService().updateUser(
-            userId: user.remoteId!,
-            email: email,
-            fullName: name,
-            username: username.trim().toLowerCase(),
-            role: role,
-            password: password,
+          final changed = await GetIt.I<SyncService>().setUserPassword(
+            user.remoteId!,
+            password,
+            base: base,
           );
-          if (!result.isSuccess) {
+          if (!changed.result.isSuccess) {
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Gagal mengganti kata sandi: ${result.message}',
+                    'Gagal mengganti kata sandi: ${changed.result.message}',
                   ),
                 ),
               );
             }
             return;
           }
+          base = changed.base;
+          passwordChanged = true;
         } else {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -683,6 +685,27 @@ class _UserListPageState extends State<UserListPage> {
             );
           }
         }
+      }
+
+      // Nothing but the password: queueing the other fields would only risk
+      // a conflict over values the operator never touched.
+      if (user.syncStatus != domain_status.SyncStatus.pendingCreate.index &&
+          name == (user.fullName ?? '') &&
+          username.trim().toLowerCase() == (user.username ?? '') &&
+          email == user.email &&
+          role == user.role) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                passwordChanged
+                    ? 'Kata sandi diganti'
+                    : 'Tidak ada perubahan untuk disimpan',
+              ),
+            ),
+          );
+        }
+        return;
       }
 
       // 2. Update Entity Local
@@ -700,6 +723,7 @@ class _UserListPageState extends State<UserListPage> {
         fullName: name,
         role: role,
         syncStatus: newSyncStatus,
+        serverVersion: base,
       );
 
       await _userRepository.updateUser(updatedUser);

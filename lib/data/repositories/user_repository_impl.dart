@@ -94,6 +94,13 @@ class UserRepositoryImpl implements UserRepository {
       newSyncStatus = domain_status.SyncStatus.pendingUpdate;
     }
 
+    // An edit builds on the version the caller was looking at, even when a sync
+    // has refreshed the row since. A row already pending keeps its own.
+    final takeVersion =
+        user.serverVersion != null &&
+        (newSyncStatus == domain_status.SyncStatus.synced ||
+            existing.syncStatus == domain_status.SyncStatus.synced);
+
     await _db.transaction(() async {
       await (_db.update(_db.users)..where((t) => t.id.equals(user.id!))).write(
         UsersCompanion(
@@ -108,11 +115,11 @@ class UserRepositoryImpl implements UserRepository {
           username: Value(user.username),
           role: Value(user.role),
           syncStatus: Value(newSyncStatus),
-          // The profiles pull cursor is MAX(updatedAt) over synced rows, so a
-          // synced row must never carry this device's clock: stamping "now"
-          // on every login made the next pull skip every profile change made
-          // since the last real sync. Null = "server time unknown" (ignored by
-          // the cursor; the next pull overwrites the row with server values).
+          serverVersion: takeVersion
+              ? Value(user.serverVersion)
+              : const Value.absent(),
+          // A synced row never carries this device's clock. Null = "server
+          // time unknown"; the next pull brings the server's.
           updatedAt: newSyncStatus == domain_status.SyncStatus.synced
               ? const Value(null)
               : Value(DateTime.now()),
@@ -170,6 +177,9 @@ class UserRepositoryImpl implements UserRepository {
           UsersCompanion(
             syncStatus: Value(domain_status.SyncStatus.pendingDelete),
             updatedAt: Value(DateTime.now()),
+            // A conflict about an edit is moot now.
+            syncError: const Value(null),
+            syncErrorRevision: const Value(null),
           ),
         );
       } else {
@@ -239,6 +249,7 @@ class UserRepositoryImpl implements UserRepository {
       fullName: row.fullName,
       role: row.role,
       syncStatus: row.syncStatus.index,
+      serverVersion: row.serverVersion,
     );
   }
 }

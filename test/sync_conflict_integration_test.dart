@@ -1,14 +1,17 @@
 // Two devices changing the same row: a change made on an outdated copy must not
 // silently replace the newer one. Self-skips unless the --dart-define values of
-// full_backend_integration_test.dart are supplied. Use a TEST project: the
-// mosque profile's address is changed and put back, and rows are marked.
+// full_backend_integration_test.dart are supplied. Use a TEST project, signed
+// in as its admin: rows are marked, accounts are created and deleted, and the
+// mosque profile's address and the admin's own name are changed and put back.
 import 'package:drift/drift.dart' show Variable;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:masjid_app/core/network/retry_reads_client.dart';
 import 'package:masjid_app/core/constants/env.dart';
+import 'package:masjid_app/core/services/admin_user_service.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
 import 'package:masjid_app/data/datasources/remote/row_version.dart';
@@ -17,11 +20,13 @@ import 'package:masjid_app/data/repositories/activity_repository_impl.dart';
 import 'package:masjid_app/data/repositories/audit_log_repository_impl.dart';
 import 'package:masjid_app/data/repositories/qurban_repository_impl.dart';
 import 'package:masjid_app/data/repositories/transaction_repository_impl.dart';
+import 'package:masjid_app/data/repositories/user_repository_impl.dart';
 import 'package:masjid_app/domain/entities/activity.dart' as act;
 import 'package:masjid_app/domain/entities/qurban.dart' as q;
 import 'package:masjid_app/domain/entities/transaction.dart' as domain;
+import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
 
 import 'support/remote_backend.dart';
 
@@ -360,6 +365,328 @@ void main() {
     expect(await b.read(table, idB, field), theirs, reason: table);
     expect(await b.conflicts(), 0, reason: table);
   }
+
+  group('users', () {
+    final created = <String>[];
+    var count = 0;
+
+    tearDownAll(() async {
+      if (skip) return;
+      for (final id in created) {
+        await AdminUserService(supabase).deleteUser(id);
+      }
+    });
+
+    /// A new viewer account; its password is rahasia-<username>.
+    Future<String> newUser() async {
+      final name = '${marker}_user${++count}'.toLowerCase();
+      final result = await AdminUserService(supabase).createUser(
+        email: '$name@example.test',
+        password: 'rahasia-$name',
+        fullName: name,
+        username: name,
+        role: 'viewer',
+      );
+      expect(result.message, isNull);
+      created.add(result.userId!);
+      return result.userId!;
+    }
+
+    /// Devices A and B both holding a new account.
+    Future<(_Device, _Device, int, int, String)> sharedUser() async {
+      final userId = await newUser();
+      final a = await device();
+      final b = await device();
+      return (
+        a,
+        b,
+        await a.id('users', 'remote_id', userId),
+        await b.id('users', 'remote_id', userId),
+        userId,
+      );
+    }
+
+    Future<Map<String, dynamic>> profile(String id) =>
+        server('profiles', 'id', id);
+
+    /// B's edit was held back and not sent again by itself.
+    Future<void> expectHeld(_Device b, int idB, List<String> errors) async {
+      expect(errors.join(), contains(syncConflictPrefix));
+      expect(
+        await b.read('users', idB, 'sync_error'),
+        startsWith(syncConflictPrefix),
+      );
+      expect(await b.run(), isEmpty);
+    }
+
+    test('an outdated role does not replace a newer one', () async {
+      final (a, b, idA, idB, userId) = await sharedUser();
+      await b.edit('users', idB, {'role': 'sekretaris'});
+      await a.edit('users', idA, {'role': 'bendahara'});
+      await a.clean();
+      final errors = await b.run();
+
+      expect((await profile(userId))['role'], 'bendahara');
+      await expectHeld(b, idB, errors);
+
+      await b.sync.resolveConflict('users', idB, keepMine: false);
+      await b.clean();
+      expect(await b.read('users', idB, 'role'), 'bendahara');
+      expect(await b.read('users', idB, 'sync_error'), isNull);
+      expect(
+        await b.read('users', idB, 'sync_status'),
+        domain.SyncStatus.synced.index,
+      );
+    }, skip: skip);
+
+    test('an outdated name does not replace a newer one', () async {
+      final (a, b, idA, idB, userId) = await sharedUser();
+      await b.edit('users', idB, {'full_name': 'Nama B'});
+      await a.edit('users', idA, {'full_name': 'Nama A'});
+      await a.clean();
+      final errors = await b.run();
+
+      expect((await profile(userId))['full_name'], 'Nama A');
+      await expectHeld(b, idB, errors);
+
+      await b.sync.resolveConflict('users', idB, keepMine: true);
+      await b.clean();
+      await a.clean();
+      expect((await profile(userId))['full_name'], 'Nama B');
+      expect(await a.read('users', idA, 'full_name'), 'Nama B');
+    }, skip: skip);
+
+    test('renaming on an outdated copy does not undo a role change', () async {
+      final (a, b, idA, idB, userId) = await sharedUser();
+      await b.edit('users', idB, {'full_name': 'Nama B'});
+      await a.edit('users', idA, {'role': 'ketua'});
+      await a.clean();
+      final errors = await b.run();
+
+      expect((await profile(userId))['role'], 'ketua');
+      await expectHeld(b, idB, errors);
+    }, skip: skip);
+
+    test('my version never overwrites a change not yet shown', () async {
+      final (a, b, idA, idB, userId) = await sharedUser();
+      await b.edit('users', idB, {'role': 'sekretaris'});
+      await a.edit('users', idA, {'role': 'bendahara'});
+      await a.clean();
+      await expectHeld(b, idB, await b.run());
+      await a.edit('users', idA, {'role': 'ketua'});
+      await a.clean();
+
+      await expectLater(
+        b.sync.resolveConflict('users', idB, keepMine: true),
+        throwsA(isA<SyncRejectedException>()),
+      );
+      expect((await profile(userId))['role'], 'ketua');
+      expect(await b.read('users', idB, 'sync_error'), contains('ketua'));
+    }, skip: skip);
+
+    test('a user deleted elsewhere is not brought back', () async {
+      final (_, b, _, idB, userId) = await sharedUser();
+      await b.edit('users', idB, {'full_name': 'Nama B'});
+      expect(
+        (await AdminUserService(supabase).deleteUser(userId)).message,
+        null,
+      );
+      await b.run();
+
+      expect(
+        await supabase.from('profiles').select().eq('id', userId),
+        isEmpty,
+      );
+    }, skip: skip);
+
+    test('edits one after another are not conflicts', () async {
+      final (a, b, idA, idB, userId) = await sharedUser();
+      for (final role in ['bendahara', 'sekretaris', 'ketua']) {
+        await a.edit('users', idA, {'role': role});
+        await a.clean();
+      }
+      await b.clean();
+      await b.edit('users', idB, {'full_name': 'Nama B'});
+      await b.clean();
+
+      final row = await profile(userId);
+      expect((row['role'], row['full_name']), ('ketua', 'Nama B'));
+    }, skip: skip);
+
+    test('an e-mail change is sent, and only over the latest copy', () async {
+      final (a, b, idA, idB, userId) = await sharedUser();
+      final changed = '${marker}_baru@example.test'.toLowerCase();
+      await b.edit('users', idB, {'email': 'lama-$changed'});
+      await a.edit('users', idA, {'email': changed});
+      await a.clean();
+      final errors = await b.run();
+
+      expect((await profile(userId))['email'], changed);
+      await expectHeld(b, idB, errors);
+    }, skip: skip);
+
+    test('a new password does not bring back an outdated name', () async {
+      final (a, b, idA, idB, userId) = await sharedUser();
+      final seen = await b.read('users', idB, 'server_version') as String;
+      await a.edit('users', idA, {'full_name': 'Nama A'});
+      await a.clean();
+
+      final changed = await b.sync.setUserPassword(
+        userId,
+        'rahasia-baru-1',
+        base: seen,
+      );
+
+      expect(changed.result.message, isNull);
+      expect((await profile(userId))['full_name'], 'Nama A');
+      // Still the old copy, so an edit made from it is held back.
+      expect(changed.base, seen);
+    }, skip: skip);
+
+    test('my own password change is not a conflict afterwards', () async {
+      final (a, _, idA, _, userId) = await sharedUser();
+      final changed = await a.sync.setUserPassword(
+        userId,
+        'rahasia-baru-2',
+        base: await a.read('users', idA, 'server_version') as String,
+      );
+      expect(changed.result.message, isNull);
+
+      await a.edit('users', idA, {'role': 'bendahara'});
+      await a.clean();
+      expect((await profile(userId))['role'], 'bendahara');
+    }, skip: skip);
+
+    test('a ketua edits others, but not an admin', () async {
+      // No other device may be alive: each would sync again at this sign-in.
+      final ketuaId = await newUser();
+      final otherId = await newUser();
+      final ketua = await profile(ketuaId);
+      await supabase
+          .from('profiles')
+          .update({'role': 'ketua'})
+          .eq('id', ketuaId);
+      final admin = supabase.auth.currentUser!.id;
+      final adminName = (await profile(admin))['full_name'];
+      await supabase.auth.signOut();
+      addTearDown(
+        () =>
+            supabase.auth.signInWithPassword(email: email, password: password),
+      );
+      await supabase.auth.signInWithPassword(
+        email: ketua['email'] as String,
+        password: 'rahasia-${ketua['username']}',
+      );
+
+      final d = await device();
+      final other = await d.id('users', 'remote_id', otherId);
+      await d.edit('users', other, {'role': 'sekretaris'});
+      await d.clean();
+      expect((await profile(otherId))['role'], 'sekretaris');
+
+      final boss = await d.id('users', 'remote_id', admin);
+      await d.edit('users', boss, {'full_name': 'Diubah ketua'});
+      expect((await d.run()).join(), contains('ditolak server'));
+      expect(await d.run(), isEmpty);
+      expect((await profile(admin))['full_name'], adminName);
+    }, skip: skip);
+
+    /// The edit-profile page on a phone whose form was filled before [then].
+    Future<(AuthState, Map<String, dynamic>)> editOwnProfile({
+      required Future<void> Function(String me) then,
+      String? newName,
+      String? newUsername,
+    }) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final me = supabase.auth.currentUser!.id;
+      final before = await profile(me);
+      addTearDown(
+        () => supabase
+            .from('profiles')
+            .update({
+              'full_name': before['full_name'],
+              'username': before['username'],
+            })
+            .eq('id', me),
+      );
+      final d = await device();
+      final local = AuthLocalDatasource();
+      final bloc = AuthBloc(
+        local,
+        d.db,
+        UserRepositoryImpl(d.db, AuditLogRepositoryImpl(d.db, local)),
+      );
+      addTearDown(bloc.close);
+      // ignore: invalid_use_of_visible_for_testing_member
+      bloc.emit(
+        Authenticated(supabase.auth.currentUser!, role: UserRole.admin),
+      );
+      await then(me);
+
+      final shownName = before['full_name'] as String;
+      final shownUsername = before['username'] as String;
+      final done = bloc.stream.firstWhere(
+        (s) => s is AuthSuccess || s is AuthError,
+      );
+      bloc.add(
+        UpdateProfileRequested(
+          fullName: newName ?? shownName,
+          username: newUsername ?? shownUsername,
+          email: supabase.auth.currentUser!.email,
+          previousFullName: shownName,
+          previousUsername: shownUsername,
+        ),
+      );
+      return (await done, await profile(me));
+    }
+
+    Future<void> renamedElsewhere(String me) => supabase
+        .from('profiles')
+        .update({'full_name': 'Nama dari HP lain'})
+        .eq('id', me);
+
+    test('my profile page does not replace a newer name', () async {
+      final (state, row) = await editOwnProfile(
+        then: renamedElsewhere,
+        newName: 'Nama dari form lama',
+      );
+      expect(state, isA<AuthProfileConflict>());
+      expect(row['full_name'], 'Nama dari HP lain');
+    }, skip: skip);
+
+    test('my profile page only sends the fields I changed', () async {
+      final username = '${marker}_saya'.toLowerCase();
+      final (state, row) = await editOwnProfile(
+        then: renamedElsewhere,
+        newUsername: username,
+      );
+      expect(state, isA<AuthSuccess>());
+      expect(row['username'], username);
+      expect(row['full_name'], 'Nama dari HP lain');
+    }, skip: skip);
+
+    test('an outdated edit of my own name is held back too', () async {
+      final me = supabase.auth.currentUser!.id;
+      final before = await profile(me);
+      addTearDown(
+        () => supabase
+            .from('profiles')
+            .update({'full_name': before['full_name']})
+            .eq('id', me),
+      );
+      final a = await device();
+      final b = await device();
+      final idA = await a.id('users', 'remote_id', me);
+      final idB = await b.id('users', 'remote_id', me);
+      await b.edit('users', idB, {'full_name': 'Saya di B'});
+      await a.edit('users', idA, {'full_name': 'Saya di A'});
+      await a.clean();
+      final errors = await b.run();
+
+      expect((await profile(me))['full_name'], 'Saya di A');
+      await expectHeld(b, idB, errors);
+    }, skip: skip);
+  });
 
   test('a participant deleted elsewhere is not left behind', () async {
     final name = '${marker}_gone';

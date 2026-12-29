@@ -124,6 +124,16 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
           label: 'Profil masjid',
           message: r.syncError!,
         ),
+      for (final r in await (db.select(
+        db.users,
+      )..where((t) => t.syncError.isNotNull())).get())
+        _RejectedItem(
+          table: db.users,
+          route: '/settings/users',
+          id: r.id,
+          label: 'Pengguna: ${r.fullName ?? r.email}',
+          message: r.syncError!,
+        ),
     ];
 
     return _SyncSnapshot(

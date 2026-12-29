@@ -158,7 +158,7 @@ class MosqueProfiles extends Table with SyncTracking {
 }
 
 @DataClassName('UserEntity')
-class Users extends Table {
+class Users extends Table with SyncTracking {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get remoteId => text().nullable()(); // Supabase Auth ID
   TextColumn get email => text()();
@@ -217,7 +217,7 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 10;
 
   /// Content (+ sync_status) columns per table whose change bumps
   /// local_revision. Deliberately excludes remote_id, updated_at and the
@@ -263,6 +263,7 @@ class AppDatabase extends _$AppDatabase {
       'sync_status',
     ],
     'mosque_profiles': ['name', 'address', 'logo_path', 'sync_status'],
+    'users': ['email', 'username', 'full_name', 'role', 'sync_status'],
   };
 
   Future<void> _createRevisionTriggers() async {
@@ -499,7 +500,6 @@ class AppDatabase extends _$AppDatabase {
               }
             }
           }
-          await _createRevisionTriggers();
         }
 
         if (from < 9) {
@@ -528,6 +528,29 @@ class AppDatabase extends _$AppDatabase {
             );
           }
         }
+
+        if (from < 10) {
+          for (final column in [
+            'local_revision INTEGER NOT NULL DEFAULT 0',
+            'sync_error TEXT',
+            'sync_error_revision INTEGER',
+            'server_version TEXT',
+          ]) {
+            try {
+              await customStatement('ALTER TABLE users ADD COLUMN $column');
+            } catch (e) {
+              debugPrint('Migration step (from<10, users.$column): $e');
+            }
+          }
+          await customStatement(
+            "UPDATE users SET server_version = 's:' || updated_at "
+            'WHERE sync_status = ? AND updated_at IS NOT NULL',
+            [domain_status.SyncStatus.synced.index],
+          );
+        }
+
+        // Once every column they touch exists.
+        if (from < 10) await _createRevisionTriggers();
       },
       beforeOpen: (details) async {
         await customStatement('PRAGMA foreign_keys = ON');

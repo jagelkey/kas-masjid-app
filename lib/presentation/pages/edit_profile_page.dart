@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:get_it/get_it.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
+import 'package:masjid_app/domain/repositories/user_repository.dart';
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:masjid_app/presentation/widgets/app_components.dart';
 import 'package:masjid_app/presentation/widgets/app_layout.dart';
@@ -23,6 +25,10 @@ class _EditProfilePageState extends State<EditProfilePage> {
   // Email and password live in Supabase Auth and can only be changed online
   // (AuthBloc rejects them in AuthOffline); lock those fields while offline.
   bool _isOffline = false;
+  String? _userId;
+  // The name and username the form was filled with.
+  String _shownFullName = '';
+  String _shownUsername = '';
 
   @override
   void initState() {
@@ -36,15 +42,39 @@ class _EditProfilePageState extends State<EditProfilePage> {
   void _loadUserData() {
     final state = context.read<AuthBloc>().state;
     if (state is Authenticated) {
-      _fullNameController.text = state.user.userMetadata?['full_name'] ?? '';
-      _usernameController.text = state.user.userMetadata?['username'] ?? '';
+      _userId = state.user.id;
+      _show(
+        state.user.userMetadata?['full_name'],
+        state.user.userMetadata?['username'],
+      );
       _emailController.text = state.user.email ?? '';
     } else if (state is AuthOffline) {
-      _fullNameController.text = state.user.metadata['full_name'] ?? '';
-      _usernameController.text = state.user.metadata['username'] ?? '';
+      _userId = state.user.id;
+      _show(state.user.metadata['full_name'], state.user.metadata['username']);
       _emailController.text = state.user.email;
       setState(() => _isOffline = true);
     }
+    _loadSyncedProfile();
+  }
+
+  void _show(Object? fullName, Object? username) {
+    _fullNameController.text = _shownFullName = '${fullName ?? ''}';
+    _usernameController.text = _shownUsername = '${username ?? ''}';
+  }
+
+  /// The users table follows the server on every sync; the session's metadata
+  /// can be behind after an admin renamed this account.
+  Future<void> _loadSyncedProfile() async {
+    final id = _userId;
+    if (id == null || !GetIt.I.isRegistered<UserRepository>()) return;
+    final user = await GetIt.I<UserRepository>().getUserByRemoteId(id);
+    if (!mounted || user == null) return;
+    final fullName = user.fullName ?? '';
+    final username = user.username ?? '';
+    _show(
+      fullName.isEmpty ? _shownFullName : fullName,
+      username.isEmpty ? _shownUsername : username,
+    );
   }
 
   @override
@@ -68,23 +98,17 @@ class _EditProfilePageState extends State<EditProfilePage> {
       // Check if anything actually changed
       final state = context.read<AuthBloc>().state;
       String? currentEmail;
-      String? currentUsername;
-      String? currentFullName;
 
       if (state is Authenticated) {
         currentEmail = state.user.email?.toLowerCase();
-        currentUsername = state.user.userMetadata?['username']?.toLowerCase();
-        currentFullName = state.user.userMetadata?['full_name'];
       } else if (state is AuthOffline) {
         currentEmail = state.user.email.toLowerCase();
-        currentUsername = state.user.metadata['username']?.toLowerCase();
-        currentFullName = state.user.metadata['full_name'];
       }
 
       final bool hasChanges =
           email != currentEmail ||
-          username != currentUsername ||
-          fullName != currentFullName ||
+          username != _shownUsername.toLowerCase() ||
+          fullName != _shownFullName ||
           password.isNotEmpty;
 
       if (!hasChanges) {
@@ -169,6 +193,8 @@ class _EditProfilePageState extends State<EditProfilePage> {
           username: username,
           email: email,
           password: password.isNotEmpty ? password : null,
+          previousFullName: _shownFullName,
+          previousUsername: _shownUsername,
         ),
       );
     }
@@ -184,6 +210,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
           AppPage.goBack(context, '/settings');
         } else if (state is AuthError) {
           showAppMessage(context, state.message, error: true);
+          if (state is AuthProfileConflict) _loadSyncedProfile();
         }
       },
       child: Form(

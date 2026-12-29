@@ -9,6 +9,7 @@ import 'package:injectable/injectable.dart';
 import 'package:masjid_app/core/router/app_router.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
 import 'package:masjid_app/data/datasources/local/auth_local_datasource.dart';
+import 'package:masjid_app/data/datasources/remote/row_version.dart';
 import 'package:masjid_app/data/datasources/remote/sync_service.dart';
 import 'package:masjid_app/domain/entities/transaction.dart' as domain_status;
 import 'package:masjid_app/domain/entities/user.dart' as domain;
@@ -76,15 +77,29 @@ class UpdateProfileRequested extends AuthEvent {
   final String? email;
   final String? password;
 
+  /// What the form showed. A name left as it was is not sent, and one changed
+  /// on an outdated copy does not replace a newer one.
+  final String? previousFullName;
+  final String? previousUsername;
+
   const UpdateProfileRequested({
     this.fullName,
     this.username,
     this.email,
     this.password,
+    this.previousFullName,
+    this.previousUsername,
   });
 
   @override
-  List<Object?> get props => [fullName, username, email, password];
+  List<Object?> get props => [
+    fullName,
+    username,
+    email,
+    password,
+    previousFullName,
+    previousUsername,
+  ];
 }
 
 // States
@@ -130,6 +145,15 @@ class AuthError extends AuthState {
   const AuthError(this.message);
   @override
   List<Object?> get props => [message];
+}
+
+/// The profile was changed on another device; nothing was saved.
+class AuthProfileConflict extends AuthError {
+  const AuthProfileConflict()
+    : super(
+        'Nama atau username sudah diubah di perangkat lain, jadi perubahan Anda '
+        'belum disimpan. Periksa isinya, lalu simpan lagi bila masih perlu.',
+      );
 }
 
 class AuthSuccess extends AuthState {
@@ -234,8 +258,12 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
 
     // Normalize inputs
     final newEmail = event.email?.trim().toLowerCase();
-    final newUsername = event.username?.trim().toLowerCase();
-    final newFullName = event.fullName?.trim();
+    final shownUsername = event.previousUsername?.trim().toLowerCase();
+    final shownFullName = event.previousFullName?.trim();
+    var newUsername = event.username?.trim().toLowerCase();
+    var newFullName = event.fullName?.trim();
+    if (newUsername == shownUsername) newUsername = null;
+    if (newFullName == shownFullName) newFullName = null;
 
     // Validate inputs
     if (newEmail != null &&
@@ -330,10 +358,55 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     // records the new address as pending (user.newEmail) and the current
     // email stays active until the user clicks the link sent to it.
     var emailChangePending = false;
+    // The profile version this edit produced, kept with the local copy.
+    String? serverVersion;
 
     // 1. Supabase Update (if online and authenticated)
     if (canPushOnline) {
       try {
+        Map<String, dynamic>? before;
+        if (newFullName != null || newUsername != null) {
+          before = await _supabase!
+              .from('profiles')
+              .select('full_name, username, updated_at')
+              .eq('id', userId)
+              .single();
+          bool newer(String key, String? shown, String? mine) {
+            final server = '${before![key] ?? ''}';
+            final theirs = key == 'username' ? server.toLowerCase() : server;
+            return shown != null &&
+                mine != null &&
+                theirs != shown &&
+                theirs != mine;
+          }
+
+          // This device's own unsent edit also differs from the server.
+          final ownPending =
+              currentUserEntity?.syncStatus == 2 &&
+              currentUserEntity?.serverVersion != null &&
+              sameVersion(
+                currentUserEntity!.serverVersion!,
+                '${before['updated_at']}',
+              );
+          if (!ownPending &&
+              (newer('full_name', shownFullName, newFullName) ||
+                  newer('username', shownUsername, newUsername))) {
+            // Refresh the local copy, so the form shows what is there now.
+            if (currentUserEntity?.syncStatus == 0) {
+              await _userRepository.updateUser(
+                currentUserEntity!.copyWith(
+                  fullName: before['full_name'] as String?,
+                  username: before['username'] as String?,
+                  serverVersion: before['updated_at'] as String?,
+                ),
+              );
+            }
+            emit(const AuthProfileConflict());
+            add(CheckAuthStatus());
+            return;
+          }
+        }
+
         // Update auth user (email and password)
         final authUpdates = UserAttributes(
           email: wantsEmailChange ? newEmail : null,
@@ -387,10 +460,22 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         }
 
         if (profileUpdates.isNotEmpty) {
-          await _supabase!
+          var write = _supabase!
               .from('profiles')
               .update(profileUpdates)
               .eq('id', userId);
+          // Only over the profile just checked.
+          final version = before?['updated_at'] as String?;
+          if (version != null) {
+            write = write.eq('updated_at', version.replaceFirst('+00:00', 'Z'));
+          }
+          final written = await write.select('updated_at');
+          if (written.isEmpty && version != null) {
+            emit(const AuthProfileConflict());
+            add(CheckAuthStatus());
+            return;
+          }
+          serverVersion = written.firstOrNull?['updated_at'] as String?;
         }
       } catch (e) {
         debugPrint('Supabase update failed: $e');
@@ -420,6 +505,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
           username: newUsername ?? currentUserEntity.username,
           fullName: newFullName ?? currentUserEntity.fullName,
           syncStatus: markSynced ? 0 : 2, // 0=synced, 2=pendingUpdate
+          serverVersion: serverVersion,
         );
         await _userRepository.updateUser(updatedUser);
       } catch (e) {
