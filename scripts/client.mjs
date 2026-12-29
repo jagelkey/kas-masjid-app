@@ -26,6 +26,10 @@
 //    node scripts/client.mjs release <slug> [opsi terbit_update] --jalankan
 //        Terbitkan APK ke pembaruan otomatis (lihat docs/PEMBARUAN_OTOMATIS.md)
 //    node scripts/client.mjs list               daftar klien
+//    node scripts/client.mjs reset-password <slug> <email> [--jalankan]
+//        Pulihkan akun yang lupa sandi (mis. admin satu-satunya). Tanpa
+//        --jalankan hanya menampilkan akunnya; dengan --jalankan membuat sandi
+//        sementara baru dan mencetaknya sekali.
 //    node scripts/client.mjs clean              hapus sampah build & APK lama (build tetap cepat)
 //    node scripts/client.mjs clean --all        + cache Gradle/Flutter (build berikutnya lambat)
 //
@@ -95,6 +99,15 @@ export function anonKeyDari(daftar) {
   const l = Array.isArray(daftar) ? daftar : [];
   const k = l.find((x) => x?.name === "anon" && x?.api_key)
     ?? l.find((x) => x?.type === "publishable" && x?.api_key?.startsWith("sb_publishable_"));
+  return k ? k.api_key : null;
+}
+
+/** Key rahasia untuk Auth Admin API, dari Management API dengan reveal=true.
+ *  Dipakai sekali di mesin vendor; tidak pernah disimpan atau dicetak. */
+export function kunciAdminDari(daftar) {
+  const l = Array.isArray(daftar) ? daftar : [];
+  const k = l.find((x) => x?.type === "secret" && x?.api_key?.startsWith("sb_secret_"))
+    ?? l.find((x) => x?.name === "service_role" && x?.api_key);
   return k ? k.api_key : null;
 }
 
@@ -277,6 +290,45 @@ function migrasi(slug, { dry = false } = {}) {
   jalankan("supabase", ["link", "--project-ref", ref, "--yes"], { env });
   jalankan("supabase", ["db", "push", "--include-all", "--yes", ...(dry ? ["--dry-run"] : [])], { env });
   if (!dry) jalankan("supabase", ["functions", "deploy", "admin-users", "--project-ref", ref], { env });
+}
+
+/** Cari akun [email] dan, bila [jalankan], ganti sandinya dengan [sandi]. */
+export async function pulihkanAkun({ url, key, email, jalankan = false, sandi = genPassword(12), ambil = fetch }) {
+  // Key lama berupa JWT dan dibaca dari Authorization; key sb_secret_ bukan
+  // JWT dan hanya boleh di apikey.
+  const headers = {
+    apikey: key,
+    "Content-Type": "application/json",
+    ...(key.startsWith("sb_") ? {} : { Authorization: `Bearer ${key}` }),
+  };
+  const panggil = async (method, path, body) => {
+    const res = await ambil(`${url}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    if (!res.ok) gagal(`${method} ${path.split("?")[0]} -> ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    return res.json();
+  };
+
+  const dicari = email.trim().toLowerCase();
+  let akun = null;
+  for (let page = 1; !akun; page++) {
+    const { users = [] } = await panggil("GET", `/auth/v1/admin/users?page=${page}&per_page=200`);
+    if (!users.length) gagal(`Tidak ada akun dengan email ${dicari} di project ini.`);
+    akun = users.find((u) => u.email?.toLowerCase() === dicari) ?? null;
+  }
+  const [profil] = await panggil("GET", `/rest/v1/profiles?id=eq.${akun.id}&select=full_name,role`);
+  if (jalankan) await panggil("PUT", `/auth/v1/admin/users/${akun.id}`, { password: sandi });
+  return { email: akun.email, profil: profil ?? null, sandi: jalankan ? sandi : null };
+}
+
+async function resetSandi(slug, email, opt) {
+  if (!email?.includes("@")) gagal("Pakai: reset-password <slug> <email> [--jalankan]");
+  const k = klienSiap(slug);
+  const token = tokenKlien(k, envGlobal()) ?? gagal("SUPABASE_ACCESS_TOKEN tidak ditemukan (isi di .env).");
+  const keys = await apiSupabase(token, "GET", `/projects/${k.SUPABASE_PROJECT_REF}/api-keys?reveal=true`);
+  const key = kunciAdminDari(keys) ?? gagal("Key admin project tidak bisa dibaca dengan token ini.");
+  const hasil = await pulihkanAkun({ url: k.SUPABASE_URL, key, email, jalankan: !!opt.jalankan });
+  log(`Klien ${slug}: ${hasil.profil?.full_name ?? "(tanpa profil)"} <${hasil.email}>, peran ${hasil.profil?.role ?? "-"}`);
+  if (!hasil.sandi) return log("Belum ada yang diubah. Tambahkan --jalankan untuk membuat sandi sementara.");
+  log(`Sandi sementara: ${hasil.sandi}\nKirim lewat jalur pribadi, lalu minta pemiliknya menggantinya di Pengaturan -> Profil saya.`);
 }
 
 async function klienBaru(slug, opt) {
@@ -493,6 +545,7 @@ export async function main(argv = process.argv.slice(2)) {
     case "web": return bangunWeb(pos[0] ?? gagal("Pakai: web <slug> [--deploy]"), opt);
     case "install": return pasang(pos[0] ?? gagal("Pakai: install <slug>"));
     case "release": return terbit(pos[0] ?? gagal("Pakai: release <slug> ..."), rest.slice(1));
+    case "reset-password": return resetSandi(pos[0] ?? gagal("Pakai: reset-password <slug> <email> [--jalankan]"), pos[1], opt);
     case "list": {
       const l = daftarKlien();
       log(l.length ? l.map((s) => `${s}  (${bacaKlien(s).SUPABASE_PROJECT_REF ?? "?"})`).join("\n") : "Belum ada klien.");

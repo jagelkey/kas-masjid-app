@@ -78,34 +78,47 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  Future<void> _requestPasswordReset() async {
-    final identifier = _emailController.text.trim();
-    if (identifier.isEmpty || !identifier.contains('@')) {
-      showAppMessage(
-        context,
-        'Isi email akun Anda dulu, lalu ketuk "Lupa kata sandi?"',
+  /// The app has no way to reset a password by itself: Supabase only mails a
+  /// project's own team unless it has its own SMTP server, and nothing here
+  /// takes a reset link. So say who can actually do it.
+  Future<void> _showForgotPassword() => showAppOverlay<void>(
+    context,
+    title: 'Lupa kata sandi?',
+    maxWidth: 460,
+    body: (context) {
+      final style = AppFonts.body(16, height: 1.5);
+      return AppStack(
+        gap: 14,
+        children: [
+          Text(
+            'Minta admin atau ketua masjid menggantinya lewat menu '
+            'Pengaturan, lalu Pengguna.',
+            style: style,
+          ),
+          Text(
+            'Akun admin hanya bisa diganti oleh admin lain. Bila Anda masih '
+            'masuk di perangkat lain, ganti sendiri di Pengaturan, lalu '
+            'Profil saya.',
+            style: style,
+          ),
+          Text(
+            'Tidak ada yang bisa membantu? Hubungi penyedia aplikasi.',
+            style: style,
+          ),
+        ],
       );
-      return;
-    }
-
-    try {
-      await Supabase.instance.client.auth.resetPasswordForEmail(identifier);
-      if (mounted) {
-        showAppMessage(
-          context,
-          'Tautan untuk mengatur ulang kata sandi sudah dikirim ke email',
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        showAppMessage(
-          context,
-          'Atur ulang kata sandi membutuhkan koneksi internet: $e',
-          error: true,
-        );
-      }
-    }
-  }
+    },
+    footer: (context) => AppOverlayActions(
+      secondary: OutlinedButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Tutup'),
+      ),
+      primary: FilledButton(
+        onPressed: () => _launchSocialMedia(_vendorWhatsApp),
+        child: const Text('Hubungi lewat WhatsApp'),
+      ),
+    ),
+  );
 
   void _login() {
     if (!_formKey.currentState!.validate()) return;
@@ -347,7 +360,7 @@ class _LoginPageState extends State<LoginPage> {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
-                onPressed: _requestPasswordReset,
+                onPressed: _showForgotPassword,
                 child: const Text('Lupa kata sandi?'),
               ),
             ),
@@ -420,7 +433,7 @@ class _LoginPageState extends State<LoginPage> {
         Wrap(
           alignment: WrapAlignment.center,
           children: [
-            link('WhatsApp', 'https://wa.me/6282187179981'),
+            link('WhatsApp', _vendorWhatsApp),
             link(
               'TikTok',
               'https://www.tiktok.com/@stmasyithah_?_r=1&_t=ZS-93jticGXkpt',
@@ -437,6 +450,7 @@ class _LoginPageState extends State<LoginPage> {
 }
 
 const _tagline = 'Kelola kas, kegiatan, dan iuran qurban dalam satu tempat.';
+const _vendorWhatsApp = 'https://wa.me/6282187179981';
 
 class _BrandBackground extends StatelessWidget {
   const _BrandBackground({required this.padding, required this.child});
