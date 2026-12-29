@@ -121,9 +121,9 @@ class PdfService {
             pw.SizedBox(height: 20),
             _buildQurbanSummary(summary),
             pw.SizedBox(height: 20),
-            _buildQurbanParticipantTable(fonts, progress),
+            ..._buildQurbanParticipantTable(fonts, progress),
             pw.SizedBox(height: 20),
-            _buildQurbanPaymentTable(fonts, progress),
+            ..._buildQurbanPaymentTable(fonts, progress),
           ];
         },
       ),
@@ -350,7 +350,7 @@ class PdfService {
     );
   }
 
-  pw.Widget _buildQurbanParticipantTable(
+  List<pw.Widget> _buildQurbanParticipantTable(
     PdfFontSet fonts,
     List<QurbanParticipantProgress> progress,
   ) {
@@ -378,33 +378,33 @@ class PdfService {
       ];
     }).toList();
 
-    return pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        pw.Text(
-          'Daftar Peserta',
-          style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
-        ),
-        pw.SizedBox(height: 8),
-        pw.TableHelper.fromTextArray(
-          headers: ['Nama', 'Cicilan', 'Durasi', 'Target', 'Bayar', 'Status'],
-          data: data,
-          headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-          headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-          cellAlignments: {
-            0: pw.Alignment.centerLeft,
-            1: pw.Alignment.centerRight,
-            2: pw.Alignment.center,
-            3: pw.Alignment.centerRight,
-            4: pw.Alignment.centerRight,
-            5: pw.Alignment.centerLeft,
-          },
-        ),
-      ],
-    );
+    // Separate page items: a table inside a Column cannot continue on the
+    // next page, so the export failed once it outgrew one.
+    return [
+      pw.Text(
+        'Daftar Peserta',
+        style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
+      ),
+      pw.SizedBox(height: 8),
+      pw.TableHelper.fromTextArray(
+        headers: ['Nama', 'Cicilan', 'Durasi', 'Target', 'Bayar', 'Status'],
+        data: data,
+        columnWidths: _wrapping({0: 1}),
+        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
+        headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
+        cellAlignments: {
+          0: pw.Alignment.centerLeft,
+          1: pw.Alignment.centerRight,
+          2: pw.Alignment.center,
+          3: pw.Alignment.centerRight,
+          4: pw.Alignment.centerRight,
+          5: pw.Alignment.centerLeft,
+        },
+      ),
+    ];
   }
 
-  pw.Widget _buildQurbanPaymentTable(
+  List<pw.Widget> _buildQurbanPaymentTable(
     PdfFontSet fonts,
     List<QurbanParticipantProgress> progress,
   ) {
@@ -422,7 +422,7 @@ class PdfService {
             symbol: '',
             decimalDigits: 0,
           ).format(payment.amount),
-          fonts.text(payment.note ?? '', tableCell: true),
+          fonts.text(_cellText(payment.note ?? ''), tableCell: true),
         ]);
       }
       // This table is scoped to the 5 most recent payments per participant
@@ -439,31 +439,49 @@ class PdfService {
       }
     }
 
-    return pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        pw.Text(
-          'Histori Pembayaran Terbaru',
-          style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
+    // Separate page items: a table inside a Column cannot continue on the
+    // next page, so the export failed once it outgrew one.
+    return [
+      pw.Text(
+        'Histori Pembayaran Terbaru',
+        style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
+      ),
+      pw.SizedBox(height: 8),
+      if (rows.isEmpty)
+        pw.Text('Belum ada pembayaran')
+      else
+        pw.TableHelper.fromTextArray(
+          headers: ['Tanggal', 'Nama', 'Nominal', 'Catatan'],
+          data: rows,
+          columnWidths: _wrapping({1: 2, 3: 3}),
+          headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
+          headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
+          cellAlignments: {
+            0: pw.Alignment.centerLeft,
+            1: pw.Alignment.centerLeft,
+            2: pw.Alignment.centerRight,
+            3: pw.Alignment.centerLeft,
+          },
         ),
-        pw.SizedBox(height: 8),
-        if (rows.isEmpty)
-          pw.Text('Belum ada pembayaran')
-        else
-          pw.TableHelper.fromTextArray(
-            headers: ['Tanggal', 'Nama', 'Nominal', 'Catatan'],
-            data: rows,
-            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-            headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-            cellAlignments: {
-              0: pw.Alignment.centerLeft,
-              1: pw.Alignment.centerLeft,
-              2: pw.Alignment.centerRight,
-              3: pw.Alignment.centerLeft,
-            },
-          ),
-      ],
-    );
+    ];
+  }
+
+  /// Gives the free-text columns (index: share) whatever the other columns
+  /// leave, so they are the ones that wrap. Left to itself the table shrinks
+  /// every column alike, and one long note breaks dates and amounts apart.
+  Map<int, pw.TableColumnWidth> _wrapping(Map<int, double> shares) => {
+    for (final MapEntry(key: column, value: share) in shares.entries)
+      column: pw.FlexColumnWidth(share),
+  };
+
+  /// A table row cannot continue on the next page, so a note taller than a
+  /// page fails the whole export. Cuts it far beyond any real note.
+  String _cellText(String text) {
+    final flat = '\n'.allMatches(text).length > 20
+        ? text.replaceAll(RegExp(r'\s*\n\s*'), ' ')
+        : text;
+    if (flat.runes.length <= 1000) return flat;
+    return '${String.fromCharCodes(flat.runes.take(1000))}…';
   }
 
   String _qurbanStatusLabel(QurbanProgressStatus status) {
@@ -492,7 +510,7 @@ class PdfService {
       return [
         DateFormat('dd/MM/yy').format(t.date),
         fonts.text(t.category, tableCell: true),
-        fonts.text(t.description ?? '', tableCell: true),
+        fonts.text(_cellText(t.description ?? ''), tableCell: true),
         isIncome
             ? NumberFormat.currency(
                 locale: 'id',
@@ -513,6 +531,7 @@ class PdfService {
     return pw.TableHelper.fromTextArray(
       headers: headers,
       data: data,
+      columnWidths: _wrapping({1: 2, 2: 3}),
       headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
       headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
       cellHeight: 30,
