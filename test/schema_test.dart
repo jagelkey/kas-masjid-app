@@ -216,5 +216,62 @@ void main() {
         );
       },
     );
+
+    test('upgrading from version 9 keeps users and tracks them', () async {
+      final dir = await Directory.systemTemp.createTemp('schema_v9');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/app.db');
+
+      // A version 9 database: today's without the tracking columns on users.
+      var old = AppDatabase(NativeDatabase(file));
+      final when = DateTime(2026, 1, 1, 10, 30);
+      for (final status in [
+        domain.SyncStatus.synced,
+        domain.SyncStatus.pendingUpdate,
+      ]) {
+        await old
+            .into(old.users)
+            .insert(
+              UsersCompanion.insert(
+                email: '${status.name}@x.test',
+                role: const Value('bendahara'),
+                syncStatus: Value(status),
+                updatedAt: Value(when),
+              ),
+            );
+      }
+      await old.customStatement('DROP TRIGGER trg_users_local_revision');
+      for (final column in [
+        'local_revision',
+        'sync_error',
+        'sync_error_revision',
+        'server_version',
+      ]) {
+        await old.customStatement('ALTER TABLE users DROP COLUMN $column');
+      }
+      await old.customStatement('PRAGMA user_version = 9');
+      await old.close();
+
+      final upgraded = AppDatabase(NativeDatabase(file));
+      addTearDown(upgraded.close);
+      final rows = await upgraded.select(upgraded.users).get();
+      expect(
+        {for (final r in rows) r.email: (r.role, r.serverVersion)},
+        {
+          'synced@x.test': (
+            'bendahara',
+            's:${when.millisecondsSinceEpoch ~/ 1000}',
+          ),
+          'pendingUpdate@x.test': ('bendahara', null),
+        },
+      );
+      await upgraded.customStatement("UPDATE users SET role = 'viewer'");
+      expect(
+        (await upgraded.select(upgraded.users).get()).map(
+          (r) => r.localRevision,
+        ),
+        [1, 1],
+      );
+    });
   });
 }

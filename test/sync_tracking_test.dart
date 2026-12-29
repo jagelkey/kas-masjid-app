@@ -99,6 +99,7 @@ void main() {
       'trg_qurban_payments_local_revision',
       'trg_activities_local_revision',
       'trg_mosque_profiles_local_revision',
+      'trg_users_local_revision',
     });
   });
 }

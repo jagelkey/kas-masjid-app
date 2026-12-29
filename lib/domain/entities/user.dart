@@ -10,6 +10,10 @@ class UserEntity extends Equatable {
   final int
   syncStatus; // 0: Synced, 1: PendingCreate, 2: PendingUpdate, 3: PendingDelete
 
+  /// The server version this copy was read at; an edit made from it is only
+  /// written over that version. Null keeps what the database already has.
+  final String? serverVersion;
+
   const UserEntity({
     this.id,
     this.remoteId,
@@ -18,6 +22,7 @@ class UserEntity extends Equatable {
     this.fullName,
     this.role = 'viewer',
     this.syncStatus = 1,
+    this.serverVersion,
   });
 
   @override
@@ -29,6 +34,7 @@ class UserEntity extends Equatable {
     fullName,
     role,
     syncStatus,
+    serverVersion,
   ];
 
   UserEntity copyWith({
@@ -39,6 +45,7 @@ class UserEntity extends Equatable {
     String? fullName,
     String? role,
     int? syncStatus,
+    String? serverVersion,
   }) {
     return UserEntity(
       id: id ?? this.id,
@@ -48,6 +55,7 @@ class UserEntity extends Equatable {
       fullName: fullName ?? this.fullName,
       role: role ?? this.role,
       syncStatus: syncStatus ?? this.syncStatus,
+      serverVersion: serverVersion ?? this.serverVersion,
     );
   }
 }

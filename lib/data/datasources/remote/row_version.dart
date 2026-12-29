@@ -40,8 +40,13 @@ class SyncConflictException implements Exception {
       decimalDigits: 0,
     );
     final parts = <String>[
-      for (final key in const ['category', 'title', 'name'])
+      for (final key in const ['category', 'title', 'name', 'full_name'])
         if (row[key] != null) '${row[key]}',
+      // A user account.
+      if ((row['username'] as String?)?.isNotEmpty ?? false)
+        '@${row['username']}',
+      if (row['role'] != null) 'peran ${row['role']}',
+      if (row['email'] != null) '${row['email']}',
       for (final key in const ['amount', 'monthly_amount'])
         if (row[key] is num) money.format(row[key]),
       for (final key in const [
@@ -83,12 +88,16 @@ bool sameVersion(String base, String current) {
 ///
 /// Without a [base] the write is allowed only on a row never edited since it
 /// was inserted.
+///
+/// [alsoMine] are values the caller sends some other way: they are compared and
+/// shown in a conflict like [data], but not written here.
 Future<Map<String, dynamic>?> updateIfUnchanged(
   SupabaseClient client,
   String table,
   String remoteId,
   Map<String, dynamic> data, {
   required String? base,
+  Map<String, dynamic> alsoMine = const {},
 }) async {
   Future<Map<String, dynamic>?> read() =>
       client.from(table).select().eq('id', remoteId).maybeSingle();
@@ -99,7 +108,7 @@ Future<Map<String, dynamic>?> updateIfUnchanged(
     if (current == null) return null;
     if (current['deleted_at'] != null) return current;
     // Already says what we want, e.g. a retry whose first answer was lost.
-    if (_sameContent(current, data)) return current;
+    if (_sameContent(current, {...alsoMine, ...data})) return current;
 
     final version = current['updated_at'] as String?;
     final unchanged =
@@ -125,7 +134,7 @@ Future<Map<String, dynamic>?> updateIfUnchanged(
       );
     }
   }
-  throw SyncConflictException(data, current!);
+  throw SyncConflictException({...alsoMine, ...data}, current!);
 }
 
 bool _sameContent(Map<String, dynamic> server, Map<String, dynamic> data) =>

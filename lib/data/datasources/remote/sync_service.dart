@@ -366,7 +366,7 @@ class SyncService {
     String plain(String table) =>
         '(SELECT COUNT(*) FROM $table WHERE sync_status <> $synced)';
     final sql =
-        'SELECT ${[tracked('transactions'), tracked('qurban_packages'), tracked('qurban_participants'), tracked('qurban_payments'), tracked('activities'), tracked('mosque_profiles'), plain('users'), plain('audit_logs')].join(' + ')} AS c';
+        'SELECT ${[tracked('transactions'), tracked('qurban_packages'), tracked('qurban_participants'), tracked('qurban_payments'), tracked('activities'), tracked('mosque_profiles'), tracked('users'), plain('audit_logs')].join(' + ')} AS c';
     return _db
         .customSelect(
           sql,
@@ -464,11 +464,6 @@ class SyncService {
       _db.activities,
       _db.activities.updatedAt,
       _db.activities.syncStatus,
-    ),
-    'profiles': await _maxSyncedTimestamp(
-      _db.users,
-      _db.users.updatedAt,
-      _db.users.syncStatus,
     ),
     'audit_logs': await _loadAuditCursor(),
   };
@@ -895,12 +890,20 @@ class SyncService {
     }
 
     final server = await _supabase!
-        .from(table)
+        // Accounts are the one table named differently on the server.
+        .from(table == 'users' ? 'profiles' : table)
         .select()
         .eq('id', remoteId)
         .maybeSingle();
     if (server == null || server['deleted_at'] != null) {
       // Deleted elsewhere in the meantime: the delete wins.
+      if (table == 'users') {
+        final user = await (_db.select(
+          _db.users,
+        )..where((t) => t.id.equals(localId))).getSingle();
+        await _dropUser(user);
+        return;
+      }
       await _db.customUpdate(
         'DELETE FROM $table WHERE id = ?',
         variables: [Variable.withInt(localId)],
@@ -962,6 +965,7 @@ class SyncService {
           'qurban_participants' => _pullQurbanParticipants(),
           'qurban_payments' => _pullQurbanPayments(),
           'activities' => _pullActivities(),
+          'users' => _mergeProfile(server).then((_) => <String>[]),
           _ => _pullMosqueProfile(),
         };
         if (errors.isNotEmpty) throw SyncRejectedException(errors.join('\n'));
@@ -2677,76 +2681,23 @@ class SyncService {
       final pendingUpdate =
           await (_db.select(_db.users)..where(
                 (t) =>
-                    t.syncStatus.equals(domain.SyncStatus.pendingUpdate.index),
+                    t.syncStatus.equals(domain.SyncStatus.pendingUpdate.index) &
+                    _notRejected(),
               ))
               .get();
 
       for (final user in pendingUpdate) {
         if (user.remoteId == null) continue;
-
-        // Self-edit replay. The admin-users Edge Function requires an admin
-        // caller, so a non-admin editing their OWN profile (e.g. offline) can't
-        // go through it. RLS lets a user update their own profiles row
-        // (non-role columns), so replay the edit directly. Admins editing their
-        // own profile take this same direct self-update path.
-        if (user.remoteId == _supabase?.auth.currentUser?.id) {
-          try {
-            final response = await _supabase!
-                .from('profiles')
-                .update({
-                  'email': user.email,
-                  'full_name': user.fullName,
-                  'username': user.username,
-                })
-                .eq('id', user.remoteId!)
-                .select('updated_at')
-                .single();
-            await (_db.update(
-              _db.users,
-            )..where((r) => r.id.equals(user.id))).write(
-              UsersCompanion(
-                syncStatus: Value(domain.SyncStatus.synced),
-                updatedAt: Value(
-                  DateTime.tryParse(response['updated_at']?.toString() ?? ''),
-                ),
-              ),
-            );
-          } catch (e) {
-            final msg = 'Gagal sync profil sendiri ${user.fullName}: $e';
-            debugPrint(msg);
-            errors.add(msg);
-          }
-          continue;
-        }
-
         try {
-          final result = await _adminUserService.updateUser(
-            userId: user.remoteId!,
-            email: user.email,
-            fullName: user.fullName ?? '',
-            username: user.username,
-            role: user.role,
-          );
-
-          if (result.isBackendUnavailable) {
-            debugPrint(_adminUserDeferredMessage('update', user.fullName));
-            continue;
-          }
-
-          if (!result.isSuccess) {
-            throw Exception(result.message ?? 'Admin user update failed');
-          }
-
-          await (_db.update(
-            _db.users,
-          )..where((r) => r.id.equals(user.id))).write(
-            UsersCompanion(
-              syncStatus: Value(domain.SyncStatus.synced),
-              updatedAt: Value(DateTime.tryParse(result.updatedAt ?? '')),
-            ),
-          );
+          await _pushUserEdit(user);
         } catch (e) {
-          final msg = 'Gagal update user ${user.fullName}: $e';
+          final msg = await _pushFailed(
+            _db.users,
+            user.id,
+            user.localRevision,
+            'Gagal update user ${user.fullName}',
+            e,
+          );
           debugPrint(msg);
           errors.add(msg);
         }
@@ -2796,6 +2747,123 @@ class SyncService {
     return errors;
   }
 
+  /// Writes a user edit only over the profile it was made on, so it never
+  /// replaces a newer name or role. That write goes straight to the table (row
+  /// level security allows exactly what admin-users does); the function is only
+  /// needed for the login address, which lives in Supabase Auth.
+  Future<void> _pushUserEdit(UserEntity user) async {
+    final remoteId = user.remoteId!;
+    // Own row: row level security pins the role, so it is never part of it.
+    final self = remoteId == _supabase!.auth.currentUser?.id;
+    final row = await updateIfUnchanged(
+      _supabase,
+      'profiles',
+      remoteId,
+      {
+        'full_name': user.fullName,
+        'username': user.username,
+        if (self) 'email': user.email else 'role': user.role,
+      },
+      base: user.serverVersion,
+      alsoMine: {if (!self) 'email': user.email},
+    );
+    if (row == null) {
+      throw const SyncRejectedException(
+        'server menolak perubahan (pengguna tidak ditemukan)',
+      );
+    }
+
+    var version = row['updated_at'] as String?;
+    if (!self && user.email.toLowerCase() != '${row['email']}'.toLowerCase()) {
+      // Keep the new version even if the address fails, or the retry would
+      // take this device's own write for someone else's.
+      await _setUserVersion(user.id, version);
+      // Name and role are what the server has now: an admin-users deployed
+      // before 10 Dec 2026 turns a missing role into "viewer".
+      final result = await _adminUserService.updateUser(
+        userId: remoteId,
+        email: user.email,
+        fullName: (row['full_name'] as String?) ?? '',
+        username: row['username'] as String?,
+        role: (row['role'] as String?) ?? 'viewer',
+      );
+      if (result.isBackendUnavailable) {
+        debugPrint(_adminUserDeferredMessage('update', user.fullName));
+        return;
+      }
+      if (!result.isSuccess) {
+        throw Exception(result.message ?? 'Admin user update failed');
+      }
+      version = result.updatedAt ?? version;
+    }
+
+    await _commitPush(
+      _db.users,
+      localId: user.id,
+      revision: user.localRevision,
+      serverVersion: version,
+      markSynced: () =>
+          (_db.update(_db.users)..where((r) => r.id.equals(user.id))).write(
+            UsersCompanion(
+              syncStatus: Value(domain.SyncStatus.synced),
+              updatedAt: Value(DateTime.tryParse(version ?? '')),
+            ),
+          ),
+    );
+  }
+
+  Future<void> _setUserVersion(int localId, String? version) =>
+      _db.customUpdate(
+        'UPDATE users SET server_version = ? WHERE id = ?',
+        variables: [Variable<String>(version), Variable.withInt(localId)],
+        updates: {_db.users},
+      );
+
+  /// Sets another account's password. admin-users also rewrites the profile
+  /// (with what it holds now), which bumps its version: the returned one is what
+  /// an edit made at [base] builds on, so that does not read as someone else's
+  /// change. A profile already changed by someone else keeps [base].
+  Future<({AdminUserResult result, String? base})> setUserPassword(
+    String remoteId,
+    String password, {
+    required String? base,
+  }) async {
+    try {
+      final row = await _supabase!
+          .from('profiles')
+          .select()
+          .eq('id', remoteId)
+          .single();
+      final result = await _adminUserService.updateUser(
+        userId: remoteId,
+        password: password,
+        email: (row['email'] as String?) ?? '',
+        fullName: (row['full_name'] as String?) ?? '',
+        username: row['username'] as String?,
+        role: (row['role'] as String?) ?? 'viewer',
+      );
+      final version = row['updated_at'] as String;
+      final untouched = base == null
+          ? version == row['created_at']
+          : sameVersion(base, version);
+      if (!result.isSuccess || !untouched) return (result: result, base: base);
+      // The local copy too, or its next edit would look outdated.
+      await _db.customUpdate(
+        'UPDATE users SET server_version = ? WHERE remote_id = ? '
+        'AND server_version IS ?',
+        variables: [
+          Variable<String>(result.updatedAt),
+          Variable.withString(remoteId),
+          Variable<String>(base),
+        ],
+        updates: {_db.users},
+      );
+      return (result: result, base: result.updatedAt);
+    } catch (e) {
+      return (result: AdminUserResult.failure('$e'), base: base);
+    }
+  }
+
   String _adminUserDeferredMessage(String action, String? name) {
     final userName = (name == null || name.trim().isEmpty)
         ? 'pengguna'
@@ -2810,9 +2878,7 @@ class SyncService {
       // no tombstone), so a cursor pull can never see them go. Reconcile
       // against the full id list (profiles are few) and drop synced local
       // copies that no longer exist; unsynced local rows are left alone.
-      final remoteRows = await _supabase!
-          .from('profiles')
-          .select('id, role, email');
+      final remoteRows = await _supabase!.from('profiles').select();
       final remoteIds = remoteRows.map((row) => row['id'] as String).toSet();
       // Safety: our own profile must be visible, otherwise the list is not
       // trustworthy (RLS change, partial response) -- skip reconciliation.
@@ -2844,80 +2910,97 @@ class SyncService {
                       t.remoteId.isNotNull(),
                 ))
                 .get();
-      final authLocal = GetIt.I.isRegistered<AuthLocalDatasource>()
-          ? GetIt.I<AuthLocalDatasource>()
-          : null;
       for (final u in localSynced) {
-        if (!remoteIds.contains(u.remoteId)) {
-          await (_db.delete(_db.users)..where((r) => r.id.equals(u.id))).go();
-          // Offline login only checks the cached hash, so a user removed by
-          // an admin could keep opening the app offline on this device.
-          try {
-            await authLocal?.removeCachedPassword(u.email);
-          } catch (e) {
-            debugPrint('Could not revoke offline login for ${u.email}: $e');
-          }
-        }
+        if (!remoteIds.contains(u.remoteId)) await _dropUser(u);
       }
 
-      await _pullPages('profiles', (remote) async {
-        {
-          final remoteId = remote['id'] as String;
-          final localRows = await (_db.select(
-            _db.users,
-          )..where((t) => t.remoteId.equals(remoteId))).get();
-          final local = localRows.isEmpty ? null : localRows.first;
-
-          if (local == null) {
-            await _db
-                .into(_db.users)
-                .insert(
-                  UsersCompanion(
-                    remoteId: Value(remoteId),
-                    email: Value(remote['email'] ?? ''),
-                    username: Value(remote['username']),
-                    fullName: Value(remote['full_name']),
-                    role: Value(remote['role'] ?? 'viewer'),
-                    syncStatus: Value(domain.SyncStatus.synced),
-                    createdAt: Value(
-                      DateTime.tryParse(remote['created_at'] ?? '') ??
-                          DateTime.now(),
-                    ),
-                    updatedAt: Value(
-                      DateTime.tryParse(remote['updated_at'] ?? ''),
-                    ),
-                  ),
-                );
-          } else if (local.syncStatus == domain.SyncStatus.synced) {
-            final remoteUpdatedAt = DateTime.tryParse(
-              remote['updated_at']?.toString() ?? '',
-            );
-            if (remoteUpdatedAt != null &&
-                (local.updatedAt == null ||
-                    remoteUpdatedAt.isAfter(local.updatedAt!))) {
-              await (_db.update(
-                _db.users,
-              )..where((t) => t.id.equals(local.id))).write(
-                UsersCompanion(
-                  email: Value(remote['email'] ?? ''),
-                  username: Value(remote['username']),
-                  fullName: Value(remote['full_name']),
-                  role: Value(remote['role'] ?? 'viewer'),
-                  syncStatus: Value(domain.SyncStatus.synced),
-                  updatedAt: Value(remoteUpdatedAt),
-                ),
-              );
-            }
-          }
-        }
-        return true;
-      });
+      // All of them, not only those past a cursor: a local copy refreshed by
+      // other means (login, own profile page) must still get its version.
+      for (final row in remoteRows) {
+        await _mergeProfile(row);
+        if (row['id'] == selfId) await _refreshOwnMetadata(row);
+      }
     } catch (e) {
       final msg = 'Gagal pull users: $e';
       debugPrint(msg);
       errors.add(msg);
     }
     return errors;
+  }
+
+  Future<void> _dropUser(UserEntity user) async {
+    await (_db.delete(_db.users)..where((r) => r.id.equals(user.id))).go();
+    // Offline login only checks the cached hash, so a user removed by an admin
+    // could keep opening the app offline on this device.
+    try {
+      if (GetIt.I.isRegistered<AuthLocalDatasource>()) {
+        await GetIt.I<AuthLocalDatasource>().removeCachedPassword(user.email);
+      }
+    } catch (e) {
+      debugPrint('Could not revoke offline login for ${user.email}: $e');
+    }
+  }
+
+  /// Stores a server profile, leaving a row with an unsent edit alone.
+  Future<void> _mergeProfile(Map<String, dynamic> remote) async {
+    final remoteId = remote['id'] as String;
+    final local = (await (_db.select(
+      _db.users,
+    )..where((t) => t.remoteId.equals(remoteId))).get()).firstOrNull;
+    final email = (remote['email'] as String?) ?? '';
+    final username = remote['username'] as String?;
+    final fullName = remote['full_name'] as String?;
+    final role = (remote['role'] as String?) ?? 'viewer';
+    final version = remote['updated_at'] as String?;
+    final values = UsersCompanion(
+      email: Value(email),
+      username: Value(username),
+      fullName: Value(fullName),
+      role: Value(role),
+      syncStatus: Value(domain.SyncStatus.synced),
+      updatedAt: Value(DateTime.tryParse(version ?? '')),
+      serverVersion: Value(version),
+    );
+
+    if (local == null) {
+      await _db
+          .into(_db.users)
+          .insert(
+            values.copyWith(
+              remoteId: Value(remoteId),
+              createdAt: Value(
+                DateTime.tryParse('${remote['created_at']}') ?? DateTime.now(),
+              ),
+            ),
+          );
+    } else if (local.syncStatus == domain.SyncStatus.synced &&
+        (local.serverVersion != version ||
+            local.email != email ||
+            local.username != username ||
+            local.fullName != fullName ||
+            local.role != role)) {
+      await (_db.update(
+        _db.users,
+      )..where((t) => t.id.equals(local.id))).write(values);
+    }
+  }
+
+  /// The name on screen comes from the session's own metadata. An admin's
+  /// rename only changes the profile, so this account copies it over itself.
+  Future<void> _refreshOwnMetadata(Map<String, dynamic> profile) async {
+    final metadata = _supabase!.auth.currentUser?.userMetadata ?? {};
+    final changed = {
+      for (final key in const ['full_name', 'username'])
+        if (((profile[key] as String?)?.isNotEmpty ?? false) &&
+            profile[key] != metadata[key])
+          key: profile[key],
+    };
+    if (changed.isEmpty) return;
+    try {
+      await _supabase.auth.updateUser(UserAttributes(data: changed));
+    } catch (e) {
+      debugPrint('Could not refresh own profile name: $e');
+    }
   }
 
   Future<String?> _uploadFile(String path, String bucket) async {

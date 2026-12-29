@@ -61,6 +61,44 @@ void main() {
     await db.close();
   });
 
+  testWidgets('a user conflict is listed with the same choice', (tester) async {
+    tester.view.physicalSize = const Size(360, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await db.delete(db.transactions).go();
+    await db
+        .into(db.users)
+        .insert(
+          UsersCompanion.insert(
+            email: 'budi@x.test',
+            fullName: const Value('Budi'),
+            syncStatus: const Value(SyncStatus.pendingUpdate),
+            syncError: Value(
+              '${SyncConflictException({'full_name': 'Budi', 'role': 'viewer'}, {'full_name': 'Budi', 'role': 'bendahara'})}',
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(
+      BlocProvider<SyncCubit>(
+        create: (_) => SyncCubit(sync),
+        child: const MaterialApp(home: SyncCenterPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pengguna: Budi'), findsOneWidget);
+    expect(
+      find.textContaining('Di server: Budi · peran bendahara'),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text('Pakai versi server'));
+    await tester.tap(find.text('Pakai versi server'));
+    await tester.pumpAndSettle();
+
+    expect(sync.resolved, [('users', 1, false)]);
+  });
+
   for (final (label, keepMine) in [
     ('Pakai versi server', false),
     ('Kirim versi saya', true),
