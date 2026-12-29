@@ -29,6 +29,11 @@ enum UserRole {
   bool get canManageSettings => this == admin || this == ketua;
   bool get canManageQurban =>
       this == admin || this == ketua || this == bendahara;
+
+  /// The sign-in e-mail can only be changed at once through admin-users, which
+  /// serves these two. The other way asks for a link sent by e-mail, and the
+  /// mosque projects send none.
+  bool get canChangeOwnEmail => this == admin || this == ketua;
 }
 
 // Events
@@ -342,6 +347,16 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         event.password != null && event.password!.isNotEmpty;
     final wantsEmailChange =
         newEmail != null && newEmail != currentEmail.toLowerCase();
+    if (wantsEmailChange && currentRole?.canChangeOwnEmail != true) {
+      emit(
+        const AuthError(
+          'Email hanya bisa diganti oleh admin. Minta admin masjid '
+          'menggantinya di Pengaturan > Pengguna.',
+        ),
+      );
+      add(CheckAuthStatus());
+      return;
+    }
     if (!canPushOnline && (wantsPasswordChange || wantsEmailChange)) {
       emit(
         const AuthError(
@@ -353,11 +368,6 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       return;
     }
 
-    // Track what needs to be updated
-    // Set when Supabase "secure email change" is on: auth.updateUser() only
-    // records the new address as pending (user.newEmail) and the current
-    // email stays active until the user clicks the link sent to it.
-    var emailChangePending = false;
     // The profile version this edit produced, kept with the local copy.
     String? serverVersion;
 
@@ -407,26 +417,10 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
           }
         }
 
-        // Update auth user (email and password)
-        final authUpdates = UserAttributes(
-          email: wantsEmailChange ? newEmail : null,
-          password: wantsPasswordChange ? event.password : null,
-        );
-
-        if (authUpdates.email != null || authUpdates.password != null) {
-          final response = await _supabase!.auth.updateUser(authUpdates);
-          if (wantsEmailChange) {
-            // Pending when the server still reports the old address (the new
-            // one then sits in user.newEmail awaiting confirmation).
-            final returnedEmail = response.user?.email?.toLowerCase();
-            emailChangePending = returnedEmail != newEmail;
-            if (emailChangePending) {
-              debugPrint(
-                'Email change pending confirmation '
-                '(newEmail=${response.user?.newEmail})',
-              );
-            }
-          }
+        if (wantsPasswordChange) {
+          await _supabase!.auth.updateUser(
+            UserAttributes(password: event.password),
+          );
         }
 
         // Update user metadata
@@ -452,13 +446,6 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         if (newUsername != null) {
           profileUpdates['username'] = newUsername;
         }
-        // Only mirror the email into profiles once auth actually switched to
-        // it; while the change awaits confirmation the old address is still
-        // the login identity.
-        if (newEmail != null && !emailChangePending) {
-          profileUpdates['email'] = newEmail;
-        }
-
         if (profileUpdates.isNotEmpty) {
           var write = _supabase!
               .from('profiles')
@@ -487,6 +474,29 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       }
     }
 
+    // The sign-in e-mail last: admin-users saves the profile with what the
+    // server holds by now, which includes the changes above.
+    String? emailError;
+    if (wantsEmailChange) {
+      final changed = await GetIt.I<SyncService>().setUserLogin(
+        userId,
+        email: newEmail,
+        base: serverVersion ?? currentUserEntity?.serverVersion,
+      );
+      if (changed.result.isSuccess) {
+        serverVersion = changed.base;
+        try {
+          await _supabase!.auth.refreshSession();
+        } catch (e) {
+          // The next sign-in or token refresh brings the new address.
+          debugPrint('Sesi belum diperbarui setelah ganti email: $e');
+        }
+      } else {
+        emailError = changed.result.message ?? 'server menolak';
+      }
+    }
+    final savedEmail = emailError == null ? newEmail : null;
+
     // 2. Local DB Update (only if Supabase succeeded or offline)
     if (currentUserEntity != null) {
       try {
@@ -499,9 +509,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         final didOnlinePush = canPushOnline;
         final markSynced = didOnlinePush && currentUserEntity.syncStatus == 0;
         final updatedUser = currentUserEntity.copyWith(
-          email: emailChangePending
-              ? currentUserEntity.email
-              : (newEmail ?? currentUserEntity.email),
+          email: savedEmail ?? currentUserEntity.email,
           username: newUsername ?? currentUserEntity.username,
           fullName: newFullName ?? currentUserEntity.fullName,
           syncStatus: markSynced ? 0 : 2, // 0=synced, 2=pendingUpdate
@@ -519,11 +527,11 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     // 3. Local Auth Datasource Update
     try {
       // Offline the password/email paths were rejected above, so they only
-      // ever reach the local cache after the server accepted them. A pending
-      // (unconfirmed) email change must not re-key the local credentials.
+      // ever reach the local cache after the server accepted them. A refused
+      // e-mail change must not re-key the local credentials.
       await _localDatasource.updateProfile(
         currentEmail: currentEmail,
-        newEmail: emailChangePending ? null : newEmail,
+        newEmail: savedEmail,
         newUsername: newUsername,
         newFullName: newFullName,
         newPassword: canPushOnline && wantsPasswordChange
@@ -539,12 +547,19 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       return;
     }
 
-    if (emailChangePending) {
+    if (emailError != null) {
+      final others =
+          newFullName != null || newUsername != null || wantsPasswordChange;
+      emit(
+        AuthError(
+          'Email belum diganti: $emailError'
+          '${others ? '. Perubahan lain sudah disimpan.' : ''}',
+        ),
+      );
+    } else if (wantsEmailChange) {
       emit(
         AuthSuccess(
-          'Profil diperbarui. Perubahan email belum aktif: buka tautan '
-          'konfirmasi yang dikirim ke $newEmail. Sampai dikonfirmasi, tetap '
-          'login dengan email lama.',
+          'Profil berhasil diperbarui. Mulai sekarang masuk dengan $newEmail',
         ),
       );
     } else {
