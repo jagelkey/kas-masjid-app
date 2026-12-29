@@ -66,6 +66,40 @@ void main() {
       expect(find.text('Simpan perubahan'), findsOneWidget);
     });
 
+    testWidgets('only admin and ketua can edit their e-mail here', (
+      WidgetTester tester,
+    ) async {
+      for (final role in UserRole.values) {
+        final user = User(
+          id: 'test-id',
+          appMetadata: {},
+          userMetadata: {'full_name': 'Test User', 'username': 'testuser'},
+          aud: 'authenticated',
+          createdAt: DateTime.now().toIso8601String(),
+          email: 'test@example.com',
+        );
+        final state = Authenticated(user, role: role);
+        when(mockAuthBloc.state).thenReturn(state);
+        when(mockAuthBloc.stream).thenAnswer((_) => Stream.value(state));
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(createWidgetUnderTest());
+        await tester.pumpAndSettle();
+
+        final allowed = role == UserRole.admin || role == UserRole.ketua;
+        expect(
+          tester.widget<TextFormField>(field('Email')).enabled,
+          allowed,
+          reason: role.name,
+        );
+        expect(
+          find.text('Minta admin masjid untuk menggantinya'),
+          allowed ? findsNothing : findsOneWidget,
+          reason: role.name,
+        );
+      }
+    });
+
     testWidgets('should load user data on init', (WidgetTester tester) async {
       // Arrange
       final mockUser = User(

@@ -25,6 +25,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
   // Email and password live in Supabase Auth and can only be changed online
   // (AuthBloc rejects them in AuthOffline); lock those fields while offline.
   bool _isOffline = false;
+  bool _canChangeEmail = false;
   String? _userId;
   // The name and username the form was filled with.
   String _shownFullName = '';
@@ -42,6 +43,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
   void _loadUserData() {
     final state = context.read<AuthBloc>().state;
     if (state is Authenticated) {
+      _canChangeEmail = state.role.canChangeOwnEmail;
       _userId = state.user.id;
       _show(
         state.user.userMetadata?['full_name'],
@@ -49,6 +51,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
       );
       _emailController.text = state.user.email ?? '';
     } else if (state is AuthOffline) {
+      _canChangeEmail = state.role.canChangeOwnEmail;
       _userId = state.user.id;
       _show(state.user.metadata['full_name'], state.user.metadata['username']);
       _emailController.text = state.user.email;
@@ -276,9 +279,13 @@ class _EditProfilePageState extends State<EditProfilePage> {
         AppTextField(
           label: 'Email',
           controller: _emailController,
-          enabled: !_isOffline,
+          enabled: !_isOffline && _canChangeEmail,
           icon: Icons.mail_outline_rounded,
-          help: _isOffline ? 'Ganti email perlu koneksi internet' : null,
+          help: !_canChangeEmail
+              ? 'Minta admin masjid untuk menggantinya'
+              : _isOffline
+              ? 'Ganti email perlu koneksi internet'
+              : 'Juga untuk masuk',
           keyboardType: TextInputType.emailAddress,
           textInputAction: TextInputAction.next,
           validator: (value) {

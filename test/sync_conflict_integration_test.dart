@@ -8,6 +8,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
 import 'package:masjid_app/core/network/retry_reads_client.dart';
 import 'package:masjid_app/core/constants/env.dart';
@@ -681,6 +682,45 @@ void main() {
       expect(state, isA<AuthSuccess>());
       expect(row['username'], username);
       expect(row['full_name'], 'Nama dari HP lain');
+    }, skip: skip);
+
+    test('my profile page changes the sign-in e-mail at once', () async {
+      final me = supabase.auth.currentUser!.id;
+      final before = supabase.auth.currentUser!.email!;
+      final next = '$marker.saya@contoh.id'.toLowerCase();
+      final d = await device();
+      await d.clean();
+      final local = AuthLocalDatasource();
+      GetIt.I.registerSingleton<SyncService>(d.sync);
+      addTearDown(GetIt.I.reset);
+      addTearDown(() => d.sync.setUserLogin(me, email: before, base: null));
+      final bloc = AuthBloc(
+        local,
+        d.db,
+        UserRepositoryImpl(d.db, AuditLogRepositoryImpl(d.db, local)),
+      );
+      addTearDown(bloc.close);
+      // ignore: invalid_use_of_visible_for_testing_member
+      bloc.emit(
+        Authenticated(supabase.auth.currentUser!, role: UserRole.admin),
+      );
+
+      final done = bloc.stream.firstWhere(
+        (s) => s is AuthSuccess || s is AuthError,
+      );
+      bloc.add(UpdateProfileRequested(email: next));
+      final state = await done;
+
+      expect(state, isA<AuthSuccess>(), reason: '$state ${state.props}');
+      expect(supabase.auth.currentUser!.email, next);
+      expect((await profile(me))['email'], next);
+      final again = await supabase.auth.signInWithPassword(
+        email: next,
+        password: password,
+      );
+      expect(again.user?.id, me);
+      // Signing in starts a sync; it must be clean, and over before teardown.
+      await d.clean();
     }, skip: skip);
 
     test('an outdated edit of my own name is held back too', () async {
