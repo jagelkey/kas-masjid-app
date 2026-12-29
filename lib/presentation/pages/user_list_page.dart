@@ -53,12 +53,43 @@ class _UserListPageState extends State<UserListPage> {
     return actorId != null && user.remoteId == actorId;
   }
 
-  /// Only an admin may grant, edit or remove an admin account; the
-  /// admin-users Edge Function rejects these for a ketua anyway, so offering
-  /// them only produced confusing server errors (or offline edits that could
-  /// never sync).
+  static const _refusal =
+      'Hanya admin yang bisa mengelola akun admin dan bendahara';
+
+  /// Only an admin may grant, edit or remove a role with cash access; the
+  /// server rejects these for a ketua, so offering them only produced errors
+  /// (or offline edits that could never sync). A row the server has not seen
+  /// yet stays manageable, so it can be removed or given another role.
   bool _canManage(UserEntity user, {bool? actorIsAdmin}) =>
-      user.role != 'admin' || (actorIsAdmin ?? _actorIsAdmin);
+      !cashRoles.contains(user.role) ||
+      user.syncStatus == domain_status.SyncStatus.pendingCreate.index ||
+      (actorIsAdmin ?? _actorIsAdmin);
+
+  /// Keeps offline sign-in and the session in step with a changed own email.
+  Future<void> _moveOwnLogin(
+    UserEntity user,
+    String email,
+    String name,
+    String username,
+    String password,
+  ) async {
+    final session = sessionOf(context.read<AuthBloc>().state);
+    await _authLocalDatasource.updateProfile(
+      currentEmail: session?.email ?? user.email,
+      newEmail: email,
+      newUsername: username.trim().toLowerCase(),
+      newFullName: name,
+      newPassword: password.isEmpty ? null : password,
+      role: user.role,
+      userId: user.remoteId!,
+    );
+    try {
+      await Supabase.instance.client.auth.refreshSession();
+    } catch (e) {
+      // The next sign-in or token refresh brings the new address.
+      debugPrint('Sesi belum diperbarui setelah ganti email: $e');
+    }
+  }
 
   AdminUserService _adminUserService() {
     try {
@@ -242,7 +273,7 @@ class _UserListPageState extends State<UserListPage> {
           AppCell(roleAccess(user.role)),
           if (edit == null)
             const Tooltip(
-              message: 'Hanya admin yang bisa mengubah akun admin',
+              message: _refusal,
               child: Padding(
                 padding: EdgeInsets.all(12),
                 child: Icon(
@@ -277,7 +308,7 @@ class _UserListPageState extends State<UserListPage> {
         user: user,
         isSelf: isSelf,
         // Keep the current value selectable even if the actor may not grant it.
-        includeAdmin: _actorIsAdmin || user?.role == 'admin',
+        actorIsAdmin: _actorIsAdmin,
       ),
       footer: (overlay) => AppOverlayActions(
         secondary: user != null && !isSelf
@@ -354,13 +385,11 @@ class _UserListPageState extends State<UserListPage> {
         return;
       }
 
-      if (role == 'admin' && !_actorIsAdmin) {
+      if (cashRoles.contains(role) && !_actorIsAdmin) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Hanya admin yang dapat membuat akun admin'),
-            ),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text(_refusal)));
         }
         return;
       }
@@ -492,11 +521,9 @@ class _UserListPageState extends State<UserListPage> {
     }
 
     if (!_canManage(user)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Hanya admin yang dapat menghapus akun admin'),
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text(_refusal)));
       return;
     }
 
@@ -539,13 +566,11 @@ class _UserListPageState extends State<UserListPage> {
     String password,
   ) async {
     try {
-      if (!_canManage(user) || (role == 'admin' && !_actorIsAdmin)) {
+      if (!_canManage(user) || (cashRoles.contains(role) && !_actorIsAdmin)) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Hanya admin yang dapat mengelola akun admin'),
-            ),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text(_refusal)));
         }
         return;
       }
@@ -638,42 +663,54 @@ class _UserListPageState extends State<UserListPage> {
         }
       }
 
-      // 1. Update Password if provided (Online Only) for existing users
+      // 1. Sign-in details are changed online only, by the server function:
+      // another account's password, and your own e-mail, which the sync would
+      // only write to the profile row and leave the login on the old address.
       var base = user.serverVersion;
       var passwordChanged = false;
-      if (password.isNotEmpty &&
-          user.syncStatus != domain_status.SyncStatus.pendingCreate.index) {
+      final unsent =
+          user.syncStatus == domain_status.SyncStatus.pendingCreate.index;
+      final ownEmailChanged = !unsent && _isSelf(user) && email != user.email;
+      final newPassword = !unsent && password.isNotEmpty;
+      if (ownEmailChanged || newPassword) {
         if (!isOnline) {
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Ganti kata sandi perlu koneksi internet'),
-              ),
+            showAppMessage(
+              context,
+              ownEmailChanged
+                  ? 'Email belum diganti: perlu koneksi internet.'
+                  : 'Ganti kata sandi perlu koneksi internet',
+              error: true,
             );
           }
           return;
         }
 
         if (user.remoteId != null) {
-          final changed = await GetIt.I<SyncService>().setUserPassword(
+          final changed = await GetIt.I<SyncService>().setUserLogin(
             user.remoteId!,
-            password,
+            email: ownEmailChanged ? email : null,
+            password: newPassword ? password : null,
             base: base,
           );
           if (!changed.result.isSuccess) {
             if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'Gagal mengganti kata sandi: ${changed.result.message}',
-                  ),
-                ),
+              final what = ownEmailChanged
+                  ? 'Email belum diganti'
+                  : 'Gagal mengganti kata sandi';
+              showAppMessage(
+                context,
+                '$what: ${changed.result.message}',
+                error: true,
               );
             }
             return;
           }
           base = changed.base;
-          passwordChanged = true;
+          passwordChanged = newPassword;
+          if (ownEmailChanged) {
+            await _moveOwnLogin(user, email, name, username, password);
+          }
         } else {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -687,23 +724,32 @@ class _UserListPageState extends State<UserListPage> {
         }
       }
 
-      // Nothing but the password: queueing the other fields would only risk
-      // a conflict over values the operator never touched.
-      if (user.syncStatus != domain_status.SyncStatus.pendingCreate.index &&
+      // Nothing but the sign-in details: queueing the other fields would only
+      // risk a conflict over values the operator never touched.
+      if (!unsent &&
           name == (user.fullName ?? '') &&
           username.trim().toLowerCase() == (user.username ?? '') &&
-          email == user.email &&
+          (email == user.email || ownEmailChanged) &&
           role == user.role) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                passwordChanged
-                    ? 'Kata sandi diganti'
-                    : 'Tidak ada perubahan untuk disimpan',
-              ),
-            ),
+        if (ownEmailChanged) {
+          // The server has it; only this copy is left to follow.
+          await _userRepository.updateUser(
+            user.copyWith(email: email, serverVersion: base),
           );
+        }
+        if (mounted) {
+          showAppMessage(
+            context,
+            ownEmailChanged
+                ? 'Mulai sekarang masuk dengan $email'
+                : passwordChanged
+                ? 'Kata sandi diganti'
+                : 'Tidak ada perubahan untuk disimpan',
+          );
+          // The session still shows the old address.
+          if (ownEmailChanged) {
+            context.read<AuthBloc>().add(CheckAuthStatus());
+          }
         }
         return;
       }
@@ -730,8 +776,16 @@ class _UserListPageState extends State<UserListPage> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Perubahan pengguna disimpan')),
+          SnackBar(
+            content: Text(
+              ownEmailChanged
+                  ? 'Mulai sekarang masuk dengan $email'
+                  : 'Perubahan pengguna disimpan',
+            ),
+          ),
         );
+        // The session still shows the old address.
+        if (ownEmailChanged) context.read<AuthBloc>().add(CheckAuthStatus());
       }
     } catch (e) {
       if (mounted) {
@@ -756,12 +810,12 @@ class _UserForm extends StatefulWidget {
     super.key,
     required this.user,
     required this.isSelf,
-    required this.includeAdmin,
+    required this.actorIsAdmin,
   });
 
   final UserEntity? user;
   final bool isSelf;
-  final bool includeAdmin;
+  final bool actorIsAdmin;
 
   @override
   State<_UserForm> createState() => _UserFormState();
@@ -774,6 +828,12 @@ class _UserFormState extends State<_UserForm> {
   late final _email = TextEditingController(text: widget.user?.email);
   final _password = TextEditingController();
   late String _role = widget.user?.role ?? 'viewer';
+
+  /// A role the account already has stays selectable, so it shows.
+  bool _offers(String role) =>
+      widget.actorIsAdmin ||
+      !cashRoles.contains(role) ||
+      widget.user?.role == role;
 
   @override
   void dispose() {
@@ -856,6 +916,9 @@ class _UserFormState extends State<_UserForm> {
                   controller: _email,
                   hint: 'nama@email.com',
                   keyboardType: TextInputType.emailAddress,
+                  help: widget.isSelf
+                      ? 'Juga untuk masuk. Mengganti perlu internet.'
+                      : null,
                   textInputAction: TextInputAction.next,
                   validator: (value) {
                     final email = (value ?? '').trim();
@@ -898,9 +961,9 @@ class _UserFormState extends State<_UserForm> {
                 'sekretaris',
                 'ketua',
                 'viewer',
-                if (widget.includeAdmin) 'admin',
+                'admin',
               ])
-                AppOption(role, roleLabel(role)),
+                if (_offers(role)) AppOption(role, roleLabel(role)),
             ],
             value: _role,
             onChanged: widget.isSelf

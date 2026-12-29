@@ -51,6 +51,10 @@ SessionInfo? sessionOf(AuthState state) {
 bool isSettledAuthState(AuthState _, AuthState next) =>
     next is Authenticated || next is AuthOffline || next is Unauthenticated;
 
+/// Roles with cash access. A ketua has none, so only an admin may create,
+/// change or delete these accounts (the server enforces the same).
+const cashRoles = {'admin', 'bendahara'};
+
 String roleLabel(String role) => switch (role) {
   'admin' => 'Admin',
   'ketua' => 'Ketua',

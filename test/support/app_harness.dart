@@ -427,6 +427,7 @@ class FakeProfiles implements MosqueProfileRepository {
 
 class FakeUsers implements UserRepository {
   final deleted = <int>[];
+  final updated = <UserEntity>[];
   List<UserEntity> rows = const [
     UserEntity(
       id: 1,
@@ -463,7 +464,7 @@ class FakeUsers implements UserRepository {
   @override
   Future<void> addUser(UserEntity user) async {}
   @override
-  Future<void> updateUser(UserEntity user) async {}
+  Future<void> updateUser(UserEntity user) async => updated.add(user);
   @override
   Future<void> deleteUser(int id) async => deleted.add(id);
   @override
