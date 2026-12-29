@@ -2819,13 +2819,14 @@ class SyncService {
         updates: {_db.users},
       );
 
-  /// Sets another account's password. admin-users also rewrites the profile
-  /// (with what it holds now), which bumps its version: the returned one is what
+  /// Changes what an account signs in with. admin-users also rewrites the
+  /// profile (with what it holds now), which bumps its version: the returned one is what
   /// an edit made at [base] builds on, so that does not read as someone else's
   /// change. A profile already changed by someone else keeps [base].
-  Future<({AdminUserResult result, String? base})> setUserPassword(
-    String remoteId,
-    String password, {
+  Future<({AdminUserResult result, String? base})> setUserLogin(
+    String remoteId, {
+    String? email,
+    String? password,
     required String? base,
   }) async {
     try {
@@ -2837,7 +2838,7 @@ class SyncService {
       final result = await _adminUserService.updateUser(
         userId: remoteId,
         password: password,
-        email: (row['email'] as String?) ?? '',
+        email: email ?? (row['email'] as String?) ?? '',
         fullName: (row['full_name'] as String?) ?? '',
         username: row['username'] as String?,
         role: (row['role'] as String?) ?? 'viewer',

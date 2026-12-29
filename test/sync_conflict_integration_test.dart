@@ -531,9 +531,9 @@ void main() {
       await a.edit('users', idA, {'full_name': 'Nama A'});
       await a.clean();
 
-      final changed = await b.sync.setUserPassword(
+      final changed = await b.sync.setUserLogin(
         userId,
-        'rahasia-baru-1',
+        password: 'rahasia-baru-1',
         base: seen,
       );
 
@@ -543,11 +543,29 @@ void main() {
       expect(changed.base, seen);
     }, skip: skip);
 
+    test('a new e-mail does not bring back an outdated name', () async {
+      final (a, b, idA, idB, userId) = await sharedUser();
+      final seen = await b.read('users', idB, 'server_version') as String;
+      await a.edit('users', idA, {'full_name': 'Nama A'});
+      await a.clean();
+      final changed = '${marker}_ganti@example.test'.toLowerCase();
+
+      final result = await b.sync.setUserLogin(
+        userId,
+        email: changed,
+        base: seen,
+      );
+
+      expect(result.result.message, isNull);
+      final row = await profile(userId);
+      expect((row['email'], row['full_name']), (changed, 'Nama A'));
+    }, skip: skip);
+
     test('my own password change is not a conflict afterwards', () async {
       final (a, _, idA, _, userId) = await sharedUser();
-      final changed = await a.sync.setUserPassword(
+      final changed = await a.sync.setUserLogin(
         userId,
-        'rahasia-baru-2',
+        password: 'rahasia-baru-2',
         base: await a.read('users', idA, 'server_version') as String,
       );
       expect(changed.result.message, isNull);
