@@ -52,6 +52,7 @@ dependencies:
   supabase_flutter: ^2.12.0
   pdf: ^3.11.3
   printing: ^5.14.2
+  bidi: ^2.0.13 # Arabic in reports; `pdf` uses it too.
   image_picker: ^1.2.1
   connectivity_plus: ^7.0.0
   bloc: ^9.2.0
@@ -91,6 +92,10 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # Fonts for the PDF reports, bundled so export works without a connection.
+  assets:
+    - assets/fonts/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

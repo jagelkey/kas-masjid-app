@@ -10,6 +10,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:masjid_app/core/di/injection.dart';
 import 'package:masjid_app/core/network/retry_reads_client.dart';
 import 'package:masjid_app/core/router/app_router.dart';
+import 'package:masjid_app/core/services/pdf_service.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
 import 'package:masjid_app/presentation/blocs/transaction/transaction_bloc.dart';
 import 'package:masjid_app/domain/repositories/transaction_repository.dart';
@@ -92,6 +93,18 @@ Future<void> _bootstrapApp() async {
   }
 
   configureDependencies();
+
+  // Android has the fonts on disk. A web page downloads them, and reports must
+  // still export if the connection drops after it loaded.
+  if (kIsWeb) {
+    unawaited(
+      getIt<PdfService>().preloadFonts().then<void>((_) {}).catchError((
+        Object e,
+      ) {
+        debugPrint('PDF fonts not preloaded: $e');
+      }),
+    );
+  }
 
   try {
     await initializeDateFormatting('id_ID', null);

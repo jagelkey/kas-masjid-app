@@ -1,8 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:injectable/injectable.dart';
 import 'package:intl/intl.dart';
+import 'package:masjid_app/core/services/pdf_font.dart';
+import 'package:masjid_app/core/services/pdf_text.dart';
 import 'package:masjid_app/core/utils/web_image.dart';
 import 'package:masjid_app/domain/entities/mosque_profile.dart';
 import 'package:masjid_app/domain/entities/qurban.dart';
@@ -21,8 +24,30 @@ class PdfService {
     MosqueProfile? profile,
     String? title,
   }) async {
+    final bytes = await buildReport(
+      transactions: transactions,
+      period: period,
+      totalIncome: totalIncome,
+      totalExpense: totalExpense,
+      profile: profile,
+      title: title,
+    );
+    await Printing.layoutPdf(
+      onLayout: (PdfPageFormat format) async => bytes,
+      name: 'Laporan_Kas_${DateFormat('dd_MM_yyyy').format(DateTime.now())}',
+    );
+  }
+
+  Future<Uint8List> buildReport({
+    required List<Transaction> transactions,
+    required String period,
+    required double totalIncome,
+    required double totalExpense,
+    MosqueProfile? profile,
+    String? title,
+  }) async {
     final doc = pw.Document();
-    final (font, boldFont) = await _loadFonts();
+    final fonts = await _loadFonts();
 
     // Single, timeout-guarded logo loader (was duplicated inline here).
     final logoImage = await _loadLogo(profile);
@@ -33,23 +58,20 @@ class PdfService {
         // The package default caps a document at 20 pages and throws
         // TooManyPagesException beyond that: a year of cash book did.
         maxPages: 2000,
-        theme: pw.ThemeData.withFont(base: font, bold: boldFont),
+        theme: fonts.theme,
         build: (pw.Context context) {
           return [
-            _buildHeader(period, profile, title, logoImage),
+            _buildHeader(fonts, period, profile, title, logoImage),
             pw.SizedBox(height: 20),
             _buildSummary(totalIncome, totalExpense),
             pw.SizedBox(height: 20),
-            _buildTransactionTable(transactions),
+            _buildTransactionTable(fonts, transactions),
           ];
         },
       ),
     );
 
-    await Printing.layoutPdf(
-      onLayout: (PdfPageFormat format) async => doc.save(),
-      name: 'Laporan_Kas_${DateFormat('dd_MM_yyyy').format(DateTime.now())}',
-    );
+    return doc.save();
   }
 
   Future<void> generateQurbanReport({
@@ -58,8 +80,26 @@ class PdfService {
     MosqueProfile? profile,
     String period = 'Progress Iuran Qurban',
   }) async {
+    final bytes = await buildQurbanReport(
+      progress: progress,
+      summary: summary,
+      profile: profile,
+      period: period,
+    );
+    await Printing.layoutPdf(
+      onLayout: (PdfPageFormat format) async => bytes,
+      name: 'Laporan_Qurban_${DateFormat('dd_MM_yyyy').format(DateTime.now())}',
+    );
+  }
+
+  Future<Uint8List> buildQurbanReport({
+    required List<QurbanParticipantProgress> progress,
+    required QurbanSummary summary,
+    MosqueProfile? profile,
+    String period = 'Progress Iuran Qurban',
+  }) async {
     final doc = pw.Document();
-    final (font, boldFont) = await _loadFonts();
+    final fonts = await _loadFonts();
     final logoImage = await _loadLogo(profile);
 
     doc.addPage(
@@ -68,49 +108,73 @@ class PdfService {
         // The package default caps a document at 20 pages and throws
         // TooManyPagesException beyond that: a year of cash book did.
         maxPages: 2000,
-        theme: pw.ThemeData.withFont(base: font, bold: boldFont),
+        theme: fonts.theme,
         build: (pw.Context context) {
           return [
-            _buildHeader(period, profile, 'Laporan Iuran Qurban', logoImage),
+            _buildHeader(
+              fonts,
+              period,
+              profile,
+              'Laporan Iuran Qurban',
+              logoImage,
+            ),
             pw.SizedBox(height: 20),
             _buildQurbanSummary(summary),
             pw.SizedBox(height: 20),
-            _buildQurbanParticipantTable(progress),
+            _buildQurbanParticipantTable(fonts, progress),
             pw.SizedBox(height: 20),
-            _buildQurbanPaymentTable(progress),
+            _buildQurbanPaymentTable(fonts, progress),
           ];
         },
       ),
     );
 
-    await Printing.layoutPdf(
-      onLayout: (PdfPageFormat format) async => doc.save(),
-      name: 'Laporan_Qurban_${DateFormat('dd_MM_yyyy').format(DateTime.now())}',
-    );
+    return doc.save();
   }
 
-  // Inter is fetched from Google Fonts at export time (cached afterwards by
-  // the printing package). On a device that is offline -- or has never been
-  // online since install -- that fetch throws (or stalls), which used to make
-  // PDF export fail outright in an offline-first app. Fall back to the PDF
-  // standard Helvetica fonts, which are built into every PDF reader and need
-  // no download.
-  Future<(pw.Font, pw.Font)> _loadFonts() async {
+  static const _fontFiles = [
+    'Inter-Regular',
+    'Inter-Bold',
+    'NotoNaskhArabic-Regular',
+    'NotoNaskhArabic-Bold',
+    'NotoEmoji-Regular',
+  ];
+
+  Future<List<ByteData>>? _fontData;
+
+  /// Reads the bundled fonts once. On web an asset is a download, so the app
+  /// calls this at start: a connection lost later must not matter to export.
+  Future<List<ByteData>> preloadFonts() async {
     try {
-      final regular = await PdfGoogleFonts.interRegular().timeout(
-        const Duration(seconds: 8),
-      );
-      final bold = await PdfGoogleFonts.interBold().timeout(
-        const Duration(seconds: 8),
-      );
-      return (regular, bold);
-    } catch (e) {
-      debugPrint('PDF font download failed, using built-in Helvetica: $e');
-      return (pw.Font.helvetica(), pw.Font.helveticaBold());
+      return await (_fontData ??= _readFonts());
+    } catch (_) {
+      _fontData = null; // Try again next time.
+      rethrow;
     }
   }
 
+  // One after another: rootBundle may answer with a SynchronousFuture, which
+  // makes Future.wait finish with an empty list.
+  Future<List<ByteData>> _readFonts() async => [
+    for (final name in _fontFiles)
+      await rootBundle.load('assets/fonts/$name.ttf'),
+  ];
+
+  Future<PdfFontSet> _loadFonts() async {
+    final [regular, bold, arabic, arabicBold, emoji] = [
+      for (final data in await preloadFonts()) ReportFont(data),
+    ];
+    return PdfFontSet(
+      regular: regular,
+      bold: bold,
+      arabic: arabic,
+      arabicBold: arabicBold,
+      emoji: emoji,
+    );
+  }
+
   pw.Widget _buildHeader(
+    PdfFontSet fonts,
     String period,
     MosqueProfile? profile,
     String? title,
@@ -134,7 +198,7 @@ class PdfService {
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
                   if (profile != null) ...[
-                    pw.Text(
+                    fonts.text(
                       profile.name,
                       style: pw.TextStyle(
                         fontSize: 24,
@@ -142,7 +206,7 @@ class PdfService {
                       ),
                     ),
                     if (profile.address != null)
-                      pw.Text(
+                      fonts.text(
                         profile.address!,
                         style: const pw.TextStyle(
                           fontSize: 12,
@@ -152,7 +216,7 @@ class PdfService {
                     pw.SizedBox(height: 8),
                     // The report title used to appear only without a
                     // profile, so real reports never said what they were.
-                    pw.Text(
+                    fonts.text(
                       title ?? 'Laporan Kas Masjid',
                       style: pw.TextStyle(
                         fontSize: 16,
@@ -160,14 +224,14 @@ class PdfService {
                       ),
                     ),
                   ] else
-                    pw.Text(
+                    fonts.text(
                       title ?? 'Laporan Kas Masjid',
                       style: pw.TextStyle(
                         fontSize: 24,
                         fontWeight: pw.FontWeight.bold,
                       ),
                     ),
-                  pw.Text(period, style: const pw.TextStyle(fontSize: 14)),
+                  fonts.text(period, style: const pw.TextStyle(fontSize: 14)),
                 ],
               ),
             ),
@@ -287,12 +351,13 @@ class PdfService {
   }
 
   pw.Widget _buildQurbanParticipantTable(
+    PdfFontSet fonts,
     List<QurbanParticipantProgress> progress,
   ) {
     final data = progress.map((item) {
       final participant = item.participant;
       return [
-        participant.name,
+        fonts.text(participant.name, tableCell: true),
         NumberFormat.currency(
           locale: 'id',
           symbol: '',
@@ -339,8 +404,11 @@ class PdfService {
     );
   }
 
-  pw.Widget _buildQurbanPaymentTable(List<QurbanParticipantProgress> progress) {
-    final rows = <List<String>>[];
+  pw.Widget _buildQurbanPaymentTable(
+    PdfFontSet fonts,
+    List<QurbanParticipantProgress> progress,
+  ) {
+    final rows = <List<Object>>[];
     for (final item in progress) {
       final payments = [...item.payments]
         ..sort((a, b) => b.paymentDate.compareTo(a.paymentDate));
@@ -348,13 +416,13 @@ class PdfService {
       for (final payment in shown) {
         rows.add([
           DateFormat('dd/MM/yy').format(payment.paymentDate),
-          item.participant.name,
+          fonts.text(item.participant.name, tableCell: true),
           NumberFormat.currency(
             locale: 'id',
             symbol: '',
             decimalDigits: 0,
           ).format(payment.amount),
-          payment.note ?? '',
+          fonts.text(payment.note ?? '', tableCell: true),
         ]);
       }
       // This table is scoped to the 5 most recent payments per participant
@@ -364,7 +432,7 @@ class PdfService {
       if (omitted > 0) {
         rows.add([
           '',
-          item.participant.name,
+          fonts.text(item.participant.name, tableCell: true),
           '',
           '+$omitted pembayaran lainnya tidak ditampilkan',
         ]);
@@ -413,15 +481,18 @@ class PdfService {
     }
   }
 
-  pw.Widget _buildTransactionTable(List<Transaction> transactions) {
+  pw.Widget _buildTransactionTable(
+    PdfFontSet fonts,
+    List<Transaction> transactions,
+  ) {
     final headers = ['Tanggal', 'Kategori', 'Ket', 'Masuk', 'Keluar'];
 
     final data = transactions.map((t) {
       final isIncome = t.type == TransactionType.income;
       return [
         DateFormat('dd/MM/yy').format(t.date),
-        t.category,
-        t.description ?? '',
+        fonts.text(t.category, tableCell: true),
+        fonts.text(t.description ?? '', tableCell: true),
         isIncome
             ? NumberFormat.currency(
                 locale: 'id',
