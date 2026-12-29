@@ -43,6 +43,17 @@ class $TransactionsTable extends Transactions
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _serverVersionMeta = const VerificationMeta(
+    'serverVersion',
+  );
+  @override
+  late final GeneratedColumn<String> serverVersion = GeneratedColumn<String>(
+    'server_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -204,6 +215,7 @@ class $TransactionsTable extends Transactions
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     type,
@@ -252,6 +264,15 @@ class $TransactionsTable extends Transactions
         syncErrorRevision.isAcceptableOrUnknown(
           data['sync_error_revision']!,
           _syncErrorRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('server_version')) {
+      context.handle(
+        _serverVersionMeta,
+        serverVersion.isAcceptableOrUnknown(
+          data['server_version']!,
+          _serverVersionMeta,
         ),
       );
     }
@@ -341,6 +362,10 @@ class $TransactionsTable extends Transactions
       syncErrorRevision: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}sync_error_revision'],
+      ),
+      serverVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_version'],
       ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -433,6 +458,7 @@ class TransactionEntity extends DataClass
   final int localRevision;
   final String? syncError;
   final int? syncErrorRevision;
+  final String? serverVersion;
   final int id;
   final String? remoteId;
   final domain_status.TransactionType type;
@@ -451,6 +477,7 @@ class TransactionEntity extends DataClass
     required this.localRevision,
     this.syncError,
     this.syncErrorRevision,
+    this.serverVersion,
     required this.id,
     this.remoteId,
     required this.type,
@@ -475,6 +502,9 @@ class TransactionEntity extends DataClass
     }
     if (!nullToAbsent || syncErrorRevision != null) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
+    if (!nullToAbsent || serverVersion != null) {
+      map['server_version'] = Variable<String>(serverVersion);
     }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
@@ -526,6 +556,9 @@ class TransactionEntity extends DataClass
       syncErrorRevision: syncErrorRevision == null && nullToAbsent
           ? const Value.absent()
           : Value(syncErrorRevision),
+      serverVersion: serverVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverVersion),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -560,6 +593,7 @@ class TransactionEntity extends DataClass
       localRevision: serializer.fromJson<int>(json['localRevision']),
       syncError: serializer.fromJson<String?>(json['syncError']),
       syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
+      serverVersion: serializer.fromJson<String?>(json['serverVersion']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       type: $TransactionsTable.$convertertype.fromJson(
@@ -587,6 +621,7 @@ class TransactionEntity extends DataClass
       'localRevision': serializer.toJson<int>(localRevision),
       'syncError': serializer.toJson<String?>(syncError),
       'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
+      'serverVersion': serializer.toJson<String?>(serverVersion),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'type': serializer.toJson<int>(
@@ -612,6 +647,7 @@ class TransactionEntity extends DataClass
     int? localRevision,
     Value<String?> syncError = const Value.absent(),
     Value<int?> syncErrorRevision = const Value.absent(),
+    Value<String?> serverVersion = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     domain_status.TransactionType? type,
@@ -632,6 +668,9 @@ class TransactionEntity extends DataClass
     syncErrorRevision: syncErrorRevision.present
         ? syncErrorRevision.value
         : this.syncErrorRevision,
+    serverVersion: serverVersion.present
+        ? serverVersion.value
+        : this.serverVersion,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     type: type ?? this.type,
@@ -656,6 +695,9 @@ class TransactionEntity extends DataClass
       syncErrorRevision: data.syncErrorRevision.present
           ? data.syncErrorRevision.value
           : this.syncErrorRevision,
+      serverVersion: data.serverVersion.present
+          ? data.serverVersion.value
+          : this.serverVersion,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       type: data.type.present ? data.type.value : this.type,
@@ -685,6 +727,7 @@ class TransactionEntity extends DataClass
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('type: $type, ')
@@ -708,6 +751,7 @@ class TransactionEntity extends DataClass
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     type,
@@ -730,6 +774,7 @@ class TransactionEntity extends DataClass
           other.localRevision == this.localRevision &&
           other.syncError == this.syncError &&
           other.syncErrorRevision == this.syncErrorRevision &&
+          other.serverVersion == this.serverVersion &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.type == this.type &&
@@ -750,6 +795,7 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
   final Value<int> localRevision;
   final Value<String?> syncError;
   final Value<int?> syncErrorRevision;
+  final Value<String?> serverVersion;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<domain_status.TransactionType> type;
@@ -768,6 +814,7 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.type = const Value.absent(),
@@ -787,6 +834,7 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required domain_status.TransactionType type,
@@ -809,6 +857,7 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
     Expression<int>? localRevision,
     Expression<String>? syncError,
     Expression<int>? syncErrorRevision,
+    Expression<String>? serverVersion,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<int>? type,
@@ -828,6 +877,7 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
       if (localRevision != null) 'local_revision': localRevision,
       if (syncError != null) 'sync_error': syncError,
       if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
+      if (serverVersion != null) 'server_version': serverVersion,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (type != null) 'type': type,
@@ -849,6 +899,7 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
     Value<int>? localRevision,
     Value<String?>? syncError,
     Value<int?>? syncErrorRevision,
+    Value<String?>? serverVersion,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<domain_status.TransactionType>? type,
@@ -868,6 +919,7 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
       localRevision: localRevision ?? this.localRevision,
       syncError: syncError ?? this.syncError,
       syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
+      serverVersion: serverVersion ?? this.serverVersion,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       type: type ?? this.type,
@@ -896,6 +948,9 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
     }
     if (syncErrorRevision.present) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
+    if (serverVersion.present) {
+      map['server_version'] = Variable<String>(serverVersion.value);
     }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
@@ -956,6 +1011,7 @@ class TransactionsCompanion extends UpdateCompanion<TransactionEntity> {
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('type: $type, ')
@@ -1013,6 +1069,17 @@ class $ActivitiesTable extends Activities
     aliasedName,
     true,
     type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _serverVersionMeta = const VerificationMeta(
+    'serverVersion',
+  );
+  @override
+  late final GeneratedColumn<String> serverVersion = GeneratedColumn<String>(
+    'server_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
@@ -1129,6 +1196,7 @@ class $ActivitiesTable extends Activities
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     title,
@@ -1173,6 +1241,15 @@ class $ActivitiesTable extends Activities
         syncErrorRevision.isAcceptableOrUnknown(
           data['sync_error_revision']!,
           _syncErrorRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('server_version')) {
+      context.handle(
+        _serverVersionMeta,
+        serverVersion.isAcceptableOrUnknown(
+          data['server_version']!,
+          _serverVersionMeta,
         ),
       );
     }
@@ -1257,6 +1334,10 @@ class $ActivitiesTable extends Activities
         DriftSqlType.int,
         data['${effectivePrefix}sync_error_revision'],
       ),
+      serverVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_version'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -1317,6 +1398,7 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
   final int localRevision;
   final String? syncError;
   final int? syncErrorRevision;
+  final String? serverVersion;
   final int id;
   final String? remoteId;
   final String title;
@@ -1331,6 +1413,7 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
     required this.localRevision,
     this.syncError,
     this.syncErrorRevision,
+    this.serverVersion,
     required this.id,
     this.remoteId,
     required this.title,
@@ -1351,6 +1434,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
     }
     if (!nullToAbsent || syncErrorRevision != null) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
+    if (!nullToAbsent || serverVersion != null) {
+      map['server_version'] = Variable<String>(serverVersion);
     }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
@@ -1386,6 +1472,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
       syncErrorRevision: syncErrorRevision == null && nullToAbsent
           ? const Value.absent()
           : Value(syncErrorRevision),
+      serverVersion: serverVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverVersion),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -1416,6 +1505,7 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
       localRevision: serializer.fromJson<int>(json['localRevision']),
       syncError: serializer.fromJson<String?>(json['syncError']),
       syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
+      serverVersion: serializer.fromJson<String?>(json['serverVersion']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       title: serializer.fromJson<String>(json['title']),
@@ -1437,6 +1527,7 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
       'localRevision': serializer.toJson<int>(localRevision),
       'syncError': serializer.toJson<String?>(syncError),
       'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
+      'serverVersion': serializer.toJson<String?>(serverVersion),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'title': serializer.toJson<String>(title),
@@ -1456,6 +1547,7 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
     int? localRevision,
     Value<String?> syncError = const Value.absent(),
     Value<int?> syncErrorRevision = const Value.absent(),
+    Value<String?> serverVersion = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     String? title,
@@ -1472,6 +1564,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
     syncErrorRevision: syncErrorRevision.present
         ? syncErrorRevision.value
         : this.syncErrorRevision,
+    serverVersion: serverVersion.present
+        ? serverVersion.value
+        : this.serverVersion,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     title: title ?? this.title,
@@ -1492,6 +1587,9 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
       syncErrorRevision: data.syncErrorRevision.present
           ? data.syncErrorRevision.value
           : this.syncErrorRevision,
+      serverVersion: data.serverVersion.present
+          ? data.serverVersion.value
+          : this.serverVersion,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       title: data.title.present ? data.title.value : this.title,
@@ -1515,6 +1613,7 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('title: $title, ')
@@ -1534,6 +1633,7 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     title,
@@ -1552,6 +1652,7 @@ class ActivityEntity extends DataClass implements Insertable<ActivityEntity> {
           other.localRevision == this.localRevision &&
           other.syncError == this.syncError &&
           other.syncErrorRevision == this.syncErrorRevision &&
+          other.serverVersion == this.serverVersion &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.title == this.title &&
@@ -1568,6 +1669,7 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
   final Value<int> localRevision;
   final Value<String?> syncError;
   final Value<int?> syncErrorRevision;
+  final Value<String?> serverVersion;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<String> title;
@@ -1582,6 +1684,7 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.title = const Value.absent(),
@@ -1597,6 +1700,7 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required String title,
@@ -1614,6 +1718,7 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
     Expression<int>? localRevision,
     Expression<String>? syncError,
     Expression<int>? syncErrorRevision,
+    Expression<String>? serverVersion,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<String>? title,
@@ -1629,6 +1734,7 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
       if (localRevision != null) 'local_revision': localRevision,
       if (syncError != null) 'sync_error': syncError,
       if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
+      if (serverVersion != null) 'server_version': serverVersion,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (title != null) 'title': title,
@@ -1646,6 +1752,7 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
     Value<int>? localRevision,
     Value<String?>? syncError,
     Value<int?>? syncErrorRevision,
+    Value<String?>? serverVersion,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<String>? title,
@@ -1661,6 +1768,7 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
       localRevision: localRevision ?? this.localRevision,
       syncError: syncError ?? this.syncError,
       syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
+      serverVersion: serverVersion ?? this.serverVersion,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       title: title ?? this.title,
@@ -1685,6 +1793,9 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
     }
     if (syncErrorRevision.present) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
+    if (serverVersion.present) {
+      map['server_version'] = Variable<String>(serverVersion.value);
     }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
@@ -1727,6 +1838,7 @@ class ActivitiesCompanion extends UpdateCompanion<ActivityEntity> {
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('title: $title, ')
@@ -1780,6 +1892,17 @@ class $MosqueProfilesTable extends MosqueProfiles
     aliasedName,
     true,
     type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _serverVersionMeta = const VerificationMeta(
+    'serverVersion',
+  );
+  @override
+  late final GeneratedColumn<String> serverVersion = GeneratedColumn<String>(
+    'server_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
@@ -1866,6 +1989,7 @@ class $MosqueProfilesTable extends MosqueProfiles
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     name,
     address,
@@ -1907,6 +2031,15 @@ class $MosqueProfilesTable extends MosqueProfiles
         syncErrorRevision.isAcceptableOrUnknown(
           data['sync_error_revision']!,
           _syncErrorRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('server_version')) {
+      context.handle(
+        _serverVersionMeta,
+        serverVersion.isAcceptableOrUnknown(
+          data['server_version']!,
+          _serverVersionMeta,
         ),
       );
     }
@@ -1966,6 +2099,10 @@ class $MosqueProfilesTable extends MosqueProfiles
         DriftSqlType.int,
         data['${effectivePrefix}sync_error_revision'],
       ),
+      serverVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_version'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -2015,6 +2152,7 @@ class MosqueProfileEntity extends DataClass
   final int localRevision;
   final String? syncError;
   final int? syncErrorRevision;
+  final String? serverVersion;
   final int id;
   final String name;
   final String? address;
@@ -2026,6 +2164,7 @@ class MosqueProfileEntity extends DataClass
     required this.localRevision,
     this.syncError,
     this.syncErrorRevision,
+    this.serverVersion,
     required this.id,
     required this.name,
     this.address,
@@ -2043,6 +2182,9 @@ class MosqueProfileEntity extends DataClass
     }
     if (!nullToAbsent || syncErrorRevision != null) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
+    if (!nullToAbsent || serverVersion != null) {
+      map['server_version'] = Variable<String>(serverVersion);
     }
     map['id'] = Variable<int>(id);
     map['name'] = Variable<String>(name);
@@ -2075,6 +2217,9 @@ class MosqueProfileEntity extends DataClass
       syncErrorRevision: syncErrorRevision == null && nullToAbsent
           ? const Value.absent()
           : Value(syncErrorRevision),
+      serverVersion: serverVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverVersion),
       id: Value(id),
       name: Value(name),
       address: address == null && nullToAbsent
@@ -2102,6 +2247,7 @@ class MosqueProfileEntity extends DataClass
       localRevision: serializer.fromJson<int>(json['localRevision']),
       syncError: serializer.fromJson<String?>(json['syncError']),
       syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
+      serverVersion: serializer.fromJson<String?>(json['serverVersion']),
       id: serializer.fromJson<int>(json['id']),
       name: serializer.fromJson<String>(json['name']),
       address: serializer.fromJson<String?>(json['address']),
@@ -2120,6 +2266,7 @@ class MosqueProfileEntity extends DataClass
       'localRevision': serializer.toJson<int>(localRevision),
       'syncError': serializer.toJson<String?>(syncError),
       'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
+      'serverVersion': serializer.toJson<String?>(serverVersion),
       'id': serializer.toJson<int>(id),
       'name': serializer.toJson<String>(name),
       'address': serializer.toJson<String?>(address),
@@ -2136,6 +2283,7 @@ class MosqueProfileEntity extends DataClass
     int? localRevision,
     Value<String?> syncError = const Value.absent(),
     Value<int?> syncErrorRevision = const Value.absent(),
+    Value<String?> serverVersion = const Value.absent(),
     int? id,
     String? name,
     Value<String?> address = const Value.absent(),
@@ -2149,6 +2297,9 @@ class MosqueProfileEntity extends DataClass
     syncErrorRevision: syncErrorRevision.present
         ? syncErrorRevision.value
         : this.syncErrorRevision,
+    serverVersion: serverVersion.present
+        ? serverVersion.value
+        : this.serverVersion,
     id: id ?? this.id,
     name: name ?? this.name,
     address: address.present ? address.value : this.address,
@@ -2166,6 +2317,9 @@ class MosqueProfileEntity extends DataClass
       syncErrorRevision: data.syncErrorRevision.present
           ? data.syncErrorRevision.value
           : this.syncErrorRevision,
+      serverVersion: data.serverVersion.present
+          ? data.serverVersion.value
+          : this.serverVersion,
       id: data.id.present ? data.id.value : this.id,
       name: data.name.present ? data.name.value : this.name,
       address: data.address.present ? data.address.value : this.address,
@@ -2184,6 +2338,7 @@ class MosqueProfileEntity extends DataClass
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('name: $name, ')
           ..write('address: $address, ')
@@ -2200,6 +2355,7 @@ class MosqueProfileEntity extends DataClass
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     name,
     address,
@@ -2215,6 +2371,7 @@ class MosqueProfileEntity extends DataClass
           other.localRevision == this.localRevision &&
           other.syncError == this.syncError &&
           other.syncErrorRevision == this.syncErrorRevision &&
+          other.serverVersion == this.serverVersion &&
           other.id == this.id &&
           other.name == this.name &&
           other.address == this.address &&
@@ -2228,6 +2385,7 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
   final Value<int> localRevision;
   final Value<String?> syncError;
   final Value<int?> syncErrorRevision;
+  final Value<String?> serverVersion;
   final Value<int> id;
   final Value<String> name;
   final Value<String?> address;
@@ -2239,6 +2397,7 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.name = const Value.absent(),
     this.address = const Value.absent(),
@@ -2251,6 +2410,7 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     required String name,
     this.address = const Value.absent(),
@@ -2263,6 +2423,7 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     Expression<int>? localRevision,
     Expression<String>? syncError,
     Expression<int>? syncErrorRevision,
+    Expression<String>? serverVersion,
     Expression<int>? id,
     Expression<String>? name,
     Expression<String>? address,
@@ -2275,6 +2436,7 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
       if (localRevision != null) 'local_revision': localRevision,
       if (syncError != null) 'sync_error': syncError,
       if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
+      if (serverVersion != null) 'server_version': serverVersion,
       if (id != null) 'id': id,
       if (name != null) 'name': name,
       if (address != null) 'address': address,
@@ -2289,6 +2451,7 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     Value<int>? localRevision,
     Value<String?>? syncError,
     Value<int?>? syncErrorRevision,
+    Value<String?>? serverVersion,
     Value<int>? id,
     Value<String>? name,
     Value<String?>? address,
@@ -2301,6 +2464,7 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
       localRevision: localRevision ?? this.localRevision,
       syncError: syncError ?? this.syncError,
       syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
+      serverVersion: serverVersion ?? this.serverVersion,
       id: id ?? this.id,
       name: name ?? this.name,
       address: address ?? this.address,
@@ -2322,6 +2486,9 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
     }
     if (syncErrorRevision.present) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
+    if (serverVersion.present) {
+      map['server_version'] = Variable<String>(serverVersion.value);
     }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
@@ -2355,6 +2522,7 @@ class MosqueProfilesCompanion extends UpdateCompanion<MosqueProfileEntity> {
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('name: $name, ')
           ..write('address: $address, ')
@@ -3531,6 +3699,17 @@ class $QurbanPackagesTable extends QurbanPackages
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _serverVersionMeta = const VerificationMeta(
+    'serverVersion',
+  );
+  @override
+  late final GeneratedColumn<String> serverVersion = GeneratedColumn<String>(
+    'server_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -3631,6 +3810,7 @@ class $QurbanPackagesTable extends QurbanPackages
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     name,
@@ -3673,6 +3853,15 @@ class $QurbanPackagesTable extends QurbanPackages
         syncErrorRevision.isAcceptableOrUnknown(
           data['sync_error_revision']!,
           _syncErrorRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('server_version')) {
+      context.handle(
+        _serverVersionMeta,
+        serverVersion.isAcceptableOrUnknown(
+          data['server_version']!,
+          _serverVersionMeta,
         ),
       );
     }
@@ -3743,6 +3932,10 @@ class $QurbanPackagesTable extends QurbanPackages
         DriftSqlType.int,
         data['${effectivePrefix}sync_error_revision'],
       ),
+      serverVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_version'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -3796,6 +3989,7 @@ class QurbanPackageEntity extends DataClass
   final int localRevision;
   final String? syncError;
   final int? syncErrorRevision;
+  final String? serverVersion;
   final int id;
   final String? remoteId;
   final String name;
@@ -3808,6 +4002,7 @@ class QurbanPackageEntity extends DataClass
     required this.localRevision,
     this.syncError,
     this.syncErrorRevision,
+    this.serverVersion,
     required this.id,
     this.remoteId,
     required this.name,
@@ -3826,6 +4021,9 @@ class QurbanPackageEntity extends DataClass
     }
     if (!nullToAbsent || syncErrorRevision != null) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
+    if (!nullToAbsent || serverVersion != null) {
+      map['server_version'] = Variable<String>(serverVersion);
     }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
@@ -3855,6 +4053,9 @@ class QurbanPackageEntity extends DataClass
       syncErrorRevision: syncErrorRevision == null && nullToAbsent
           ? const Value.absent()
           : Value(syncErrorRevision),
+      serverVersion: serverVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverVersion),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -3879,6 +4080,7 @@ class QurbanPackageEntity extends DataClass
       localRevision: serializer.fromJson<int>(json['localRevision']),
       syncError: serializer.fromJson<String?>(json['syncError']),
       syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
+      serverVersion: serializer.fromJson<String?>(json['serverVersion']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       name: serializer.fromJson<String>(json['name']),
@@ -3898,6 +4100,7 @@ class QurbanPackageEntity extends DataClass
       'localRevision': serializer.toJson<int>(localRevision),
       'syncError': serializer.toJson<String?>(syncError),
       'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
+      'serverVersion': serializer.toJson<String?>(serverVersion),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'name': serializer.toJson<String>(name),
@@ -3915,6 +4118,7 @@ class QurbanPackageEntity extends DataClass
     int? localRevision,
     Value<String?> syncError = const Value.absent(),
     Value<int?> syncErrorRevision = const Value.absent(),
+    Value<String?> serverVersion = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     String? name,
@@ -3929,6 +4133,9 @@ class QurbanPackageEntity extends DataClass
     syncErrorRevision: syncErrorRevision.present
         ? syncErrorRevision.value
         : this.syncErrorRevision,
+    serverVersion: serverVersion.present
+        ? serverVersion.value
+        : this.serverVersion,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     name: name ?? this.name,
@@ -3947,6 +4154,9 @@ class QurbanPackageEntity extends DataClass
       syncErrorRevision: data.syncErrorRevision.present
           ? data.syncErrorRevision.value
           : this.syncErrorRevision,
+      serverVersion: data.serverVersion.present
+          ? data.serverVersion.value
+          : this.serverVersion,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       name: data.name.present ? data.name.value : this.name,
@@ -3968,6 +4178,7 @@ class QurbanPackageEntity extends DataClass
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('name: $name, ')
@@ -3985,6 +4196,7 @@ class QurbanPackageEntity extends DataClass
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     name,
@@ -4001,6 +4213,7 @@ class QurbanPackageEntity extends DataClass
           other.localRevision == this.localRevision &&
           other.syncError == this.syncError &&
           other.syncErrorRevision == this.syncErrorRevision &&
+          other.serverVersion == this.serverVersion &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.name == this.name &&
@@ -4015,6 +4228,7 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
   final Value<int> localRevision;
   final Value<String?> syncError;
   final Value<int?> syncErrorRevision;
+  final Value<String?> serverVersion;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<String> name;
@@ -4027,6 +4241,7 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.name = const Value.absent(),
@@ -4040,6 +4255,7 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required String name,
@@ -4054,6 +4270,7 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
     Expression<int>? localRevision,
     Expression<String>? syncError,
     Expression<int>? syncErrorRevision,
+    Expression<String>? serverVersion,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<String>? name,
@@ -4067,6 +4284,7 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
       if (localRevision != null) 'local_revision': localRevision,
       if (syncError != null) 'sync_error': syncError,
       if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
+      if (serverVersion != null) 'server_version': serverVersion,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (name != null) 'name': name,
@@ -4082,6 +4300,7 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
     Value<int>? localRevision,
     Value<String?>? syncError,
     Value<int?>? syncErrorRevision,
+    Value<String?>? serverVersion,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<String>? name,
@@ -4095,6 +4314,7 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
       localRevision: localRevision ?? this.localRevision,
       syncError: syncError ?? this.syncError,
       syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
+      serverVersion: serverVersion ?? this.serverVersion,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       name: name ?? this.name,
@@ -4117,6 +4337,9 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
     }
     if (syncErrorRevision.present) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
+    if (serverVersion.present) {
+      map['server_version'] = Variable<String>(serverVersion.value);
     }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
@@ -4153,6 +4376,7 @@ class QurbanPackagesCompanion extends UpdateCompanion<QurbanPackageEntity> {
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('name: $name, ')
@@ -4204,6 +4428,17 @@ class $QurbanParticipantsTable extends QurbanParticipants
     aliasedName,
     true,
     type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _serverVersionMeta = const VerificationMeta(
+    'serverVersion',
+  );
+  @override
+  late final GeneratedColumn<String> serverVersion = GeneratedColumn<String>(
+    'server_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
@@ -4343,6 +4578,7 @@ class $QurbanParticipantsTable extends QurbanParticipants
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     name,
@@ -4389,6 +4625,15 @@ class $QurbanParticipantsTable extends QurbanParticipants
         syncErrorRevision.isAcceptableOrUnknown(
           data['sync_error_revision']!,
           _syncErrorRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('server_version')) {
+      context.handle(
+        _serverVersionMeta,
+        serverVersion.isAcceptableOrUnknown(
+          data['server_version']!,
+          _serverVersionMeta,
         ),
       );
     }
@@ -4491,6 +4736,10 @@ class $QurbanParticipantsTable extends QurbanParticipants
         DriftSqlType.int,
         data['${effectivePrefix}sync_error_revision'],
       ),
+      serverVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_version'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -4560,6 +4809,7 @@ class QurbanParticipantEntity extends DataClass
   final int localRevision;
   final String? syncError;
   final int? syncErrorRevision;
+  final String? serverVersion;
   final int id;
   final String? remoteId;
   final String name;
@@ -4576,6 +4826,7 @@ class QurbanParticipantEntity extends DataClass
     required this.localRevision,
     this.syncError,
     this.syncErrorRevision,
+    this.serverVersion,
     required this.id,
     this.remoteId,
     required this.name,
@@ -4598,6 +4849,9 @@ class QurbanParticipantEntity extends DataClass
     }
     if (!nullToAbsent || syncErrorRevision != null) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
+    if (!nullToAbsent || serverVersion != null) {
+      map['server_version'] = Variable<String>(serverVersion);
     }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
@@ -4637,6 +4891,9 @@ class QurbanParticipantEntity extends DataClass
       syncErrorRevision: syncErrorRevision == null && nullToAbsent
           ? const Value.absent()
           : Value(syncErrorRevision),
+      serverVersion: serverVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverVersion),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -4671,6 +4928,7 @@ class QurbanParticipantEntity extends DataClass
       localRevision: serializer.fromJson<int>(json['localRevision']),
       syncError: serializer.fromJson<String?>(json['syncError']),
       syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
+      serverVersion: serializer.fromJson<String?>(json['serverVersion']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       name: serializer.fromJson<String>(json['name']),
@@ -4694,6 +4952,7 @@ class QurbanParticipantEntity extends DataClass
       'localRevision': serializer.toJson<int>(localRevision),
       'syncError': serializer.toJson<String?>(syncError),
       'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
+      'serverVersion': serializer.toJson<String?>(serverVersion),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'name': serializer.toJson<String>(name),
@@ -4715,6 +4974,7 @@ class QurbanParticipantEntity extends DataClass
     int? localRevision,
     Value<String?> syncError = const Value.absent(),
     Value<int?> syncErrorRevision = const Value.absent(),
+    Value<String?> serverVersion = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     String? name,
@@ -4733,6 +4993,9 @@ class QurbanParticipantEntity extends DataClass
     syncErrorRevision: syncErrorRevision.present
         ? syncErrorRevision.value
         : this.syncErrorRevision,
+    serverVersion: serverVersion.present
+        ? serverVersion.value
+        : this.serverVersion,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     name: name ?? this.name,
@@ -4755,6 +5018,9 @@ class QurbanParticipantEntity extends DataClass
       syncErrorRevision: data.syncErrorRevision.present
           ? data.syncErrorRevision.value
           : this.syncErrorRevision,
+      serverVersion: data.serverVersion.present
+          ? data.serverVersion.value
+          : this.serverVersion,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       name: data.name.present ? data.name.value : this.name,
@@ -4784,6 +5050,7 @@ class QurbanParticipantEntity extends DataClass
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('name: $name, ')
@@ -4805,6 +5072,7 @@ class QurbanParticipantEntity extends DataClass
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     name,
@@ -4825,6 +5093,7 @@ class QurbanParticipantEntity extends DataClass
           other.localRevision == this.localRevision &&
           other.syncError == this.syncError &&
           other.syncErrorRevision == this.syncErrorRevision &&
+          other.serverVersion == this.serverVersion &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.name == this.name &&
@@ -4844,6 +5113,7 @@ class QurbanParticipantsCompanion
   final Value<int> localRevision;
   final Value<String?> syncError;
   final Value<int?> syncErrorRevision;
+  final Value<String?> serverVersion;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<String> name;
@@ -4860,6 +5130,7 @@ class QurbanParticipantsCompanion
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.name = const Value.absent(),
@@ -4877,6 +5148,7 @@ class QurbanParticipantsCompanion
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required String name,
@@ -4896,6 +5168,7 @@ class QurbanParticipantsCompanion
     Expression<int>? localRevision,
     Expression<String>? syncError,
     Expression<int>? syncErrorRevision,
+    Expression<String>? serverVersion,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<String>? name,
@@ -4913,6 +5186,7 @@ class QurbanParticipantsCompanion
       if (localRevision != null) 'local_revision': localRevision,
       if (syncError != null) 'sync_error': syncError,
       if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
+      if (serverVersion != null) 'server_version': serverVersion,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (name != null) 'name': name,
@@ -4932,6 +5206,7 @@ class QurbanParticipantsCompanion
     Value<int>? localRevision,
     Value<String?>? syncError,
     Value<int?>? syncErrorRevision,
+    Value<String?>? serverVersion,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<String>? name,
@@ -4949,6 +5224,7 @@ class QurbanParticipantsCompanion
       localRevision: localRevision ?? this.localRevision,
       syncError: syncError ?? this.syncError,
       syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
+      serverVersion: serverVersion ?? this.serverVersion,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       name: name ?? this.name,
@@ -4975,6 +5251,9 @@ class QurbanParticipantsCompanion
     }
     if (syncErrorRevision.present) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
+    if (serverVersion.present) {
+      map['server_version'] = Variable<String>(serverVersion.value);
     }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
@@ -5023,6 +5302,7 @@ class QurbanParticipantsCompanion
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('name: $name, ')
@@ -5078,6 +5358,17 @@ class $QurbanPaymentsTable extends QurbanPayments
     aliasedName,
     true,
     type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _serverVersionMeta = const VerificationMeta(
+    'serverVersion',
+  );
+  @override
+  late final GeneratedColumn<String> serverVersion = GeneratedColumn<String>(
+    'server_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
@@ -5196,6 +5487,7 @@ class $QurbanPaymentsTable extends QurbanPayments
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     participantId,
@@ -5240,6 +5532,15 @@ class $QurbanPaymentsTable extends QurbanPayments
         syncErrorRevision.isAcceptableOrUnknown(
           data['sync_error_revision']!,
           _syncErrorRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('server_version')) {
+      context.handle(
+        _serverVersionMeta,
+        serverVersion.isAcceptableOrUnknown(
+          data['server_version']!,
+          _serverVersionMeta,
         ),
       );
     }
@@ -5330,6 +5631,10 @@ class $QurbanPaymentsTable extends QurbanPayments
         DriftSqlType.int,
         data['${effectivePrefix}sync_error_revision'],
       ),
+      serverVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_version'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
@@ -5391,6 +5696,7 @@ class QurbanPaymentEntity extends DataClass
   final int localRevision;
   final String? syncError;
   final int? syncErrorRevision;
+  final String? serverVersion;
   final int id;
   final String? remoteId;
   final int participantId;
@@ -5405,6 +5711,7 @@ class QurbanPaymentEntity extends DataClass
     required this.localRevision,
     this.syncError,
     this.syncErrorRevision,
+    this.serverVersion,
     required this.id,
     this.remoteId,
     required this.participantId,
@@ -5425,6 +5732,9 @@ class QurbanPaymentEntity extends DataClass
     }
     if (!nullToAbsent || syncErrorRevision != null) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision);
+    }
+    if (!nullToAbsent || serverVersion != null) {
+      map['server_version'] = Variable<String>(serverVersion);
     }
     map['id'] = Variable<int>(id);
     if (!nullToAbsent || remoteId != null) {
@@ -5460,6 +5770,9 @@ class QurbanPaymentEntity extends DataClass
       syncErrorRevision: syncErrorRevision == null && nullToAbsent
           ? const Value.absent()
           : Value(syncErrorRevision),
+      serverVersion: serverVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverVersion),
       id: Value(id),
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
@@ -5488,6 +5801,7 @@ class QurbanPaymentEntity extends DataClass
       localRevision: serializer.fromJson<int>(json['localRevision']),
       syncError: serializer.fromJson<String?>(json['syncError']),
       syncErrorRevision: serializer.fromJson<int?>(json['syncErrorRevision']),
+      serverVersion: serializer.fromJson<String?>(json['serverVersion']),
       id: serializer.fromJson<int>(json['id']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
       participantId: serializer.fromJson<int>(json['participantId']),
@@ -5509,6 +5823,7 @@ class QurbanPaymentEntity extends DataClass
       'localRevision': serializer.toJson<int>(localRevision),
       'syncError': serializer.toJson<String?>(syncError),
       'syncErrorRevision': serializer.toJson<int?>(syncErrorRevision),
+      'serverVersion': serializer.toJson<String?>(serverVersion),
       'id': serializer.toJson<int>(id),
       'remoteId': serializer.toJson<String?>(remoteId),
       'participantId': serializer.toJson<int>(participantId),
@@ -5528,6 +5843,7 @@ class QurbanPaymentEntity extends DataClass
     int? localRevision,
     Value<String?> syncError = const Value.absent(),
     Value<int?> syncErrorRevision = const Value.absent(),
+    Value<String?> serverVersion = const Value.absent(),
     int? id,
     Value<String?> remoteId = const Value.absent(),
     int? participantId,
@@ -5544,6 +5860,9 @@ class QurbanPaymentEntity extends DataClass
     syncErrorRevision: syncErrorRevision.present
         ? syncErrorRevision.value
         : this.syncErrorRevision,
+    serverVersion: serverVersion.present
+        ? serverVersion.value
+        : this.serverVersion,
     id: id ?? this.id,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
     participantId: participantId ?? this.participantId,
@@ -5566,6 +5885,9 @@ class QurbanPaymentEntity extends DataClass
       syncErrorRevision: data.syncErrorRevision.present
           ? data.syncErrorRevision.value
           : this.syncErrorRevision,
+      serverVersion: data.serverVersion.present
+          ? data.serverVersion.value
+          : this.serverVersion,
       id: data.id.present ? data.id.value : this.id,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
       participantId: data.participantId.present
@@ -5593,6 +5915,7 @@ class QurbanPaymentEntity extends DataClass
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('participantId: $participantId, ')
@@ -5612,6 +5935,7 @@ class QurbanPaymentEntity extends DataClass
     localRevision,
     syncError,
     syncErrorRevision,
+    serverVersion,
     id,
     remoteId,
     participantId,
@@ -5630,6 +5954,7 @@ class QurbanPaymentEntity extends DataClass
           other.localRevision == this.localRevision &&
           other.syncError == this.syncError &&
           other.syncErrorRevision == this.syncErrorRevision &&
+          other.serverVersion == this.serverVersion &&
           other.id == this.id &&
           other.remoteId == this.remoteId &&
           other.participantId == this.participantId &&
@@ -5646,6 +5971,7 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
   final Value<int> localRevision;
   final Value<String?> syncError;
   final Value<int?> syncErrorRevision;
+  final Value<String?> serverVersion;
   final Value<int> id;
   final Value<String?> remoteId;
   final Value<int> participantId;
@@ -5660,6 +5986,7 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     this.participantId = const Value.absent(),
@@ -5675,6 +6002,7 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
     this.localRevision = const Value.absent(),
     this.syncError = const Value.absent(),
     this.syncErrorRevision = const Value.absent(),
+    this.serverVersion = const Value.absent(),
     this.id = const Value.absent(),
     this.remoteId = const Value.absent(),
     required int participantId,
@@ -5692,6 +6020,7 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
     Expression<int>? localRevision,
     Expression<String>? syncError,
     Expression<int>? syncErrorRevision,
+    Expression<String>? serverVersion,
     Expression<int>? id,
     Expression<String>? remoteId,
     Expression<int>? participantId,
@@ -5707,6 +6036,7 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
       if (localRevision != null) 'local_revision': localRevision,
       if (syncError != null) 'sync_error': syncError,
       if (syncErrorRevision != null) 'sync_error_revision': syncErrorRevision,
+      if (serverVersion != null) 'server_version': serverVersion,
       if (id != null) 'id': id,
       if (remoteId != null) 'remote_id': remoteId,
       if (participantId != null) 'participant_id': participantId,
@@ -5724,6 +6054,7 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
     Value<int>? localRevision,
     Value<String?>? syncError,
     Value<int?>? syncErrorRevision,
+    Value<String?>? serverVersion,
     Value<int>? id,
     Value<String?>? remoteId,
     Value<int>? participantId,
@@ -5739,6 +6070,7 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
       localRevision: localRevision ?? this.localRevision,
       syncError: syncError ?? this.syncError,
       syncErrorRevision: syncErrorRevision ?? this.syncErrorRevision,
+      serverVersion: serverVersion ?? this.serverVersion,
       id: id ?? this.id,
       remoteId: remoteId ?? this.remoteId,
       participantId: participantId ?? this.participantId,
@@ -5763,6 +6095,9 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
     }
     if (syncErrorRevision.present) {
       map['sync_error_revision'] = Variable<int>(syncErrorRevision.value);
+    }
+    if (serverVersion.present) {
+      map['server_version'] = Variable<String>(serverVersion.value);
     }
     if (id.present) {
       map['id'] = Variable<int>(id.value);
@@ -5805,6 +6140,7 @@ class QurbanPaymentsCompanion extends UpdateCompanion<QurbanPaymentEntity> {
           ..write('localRevision: $localRevision, ')
           ..write('syncError: $syncError, ')
           ..write('syncErrorRevision: $syncErrorRevision, ')
+          ..write('serverVersion: $serverVersion, ')
           ..write('id: $id, ')
           ..write('remoteId: $remoteId, ')
           ..write('participantId: $participantId, ')
@@ -5853,6 +6189,7 @@ typedef $$TransactionsTableCreateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       required domain_status.TransactionType type,
@@ -5873,6 +6210,7 @@ typedef $$TransactionsTableUpdateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       Value<domain_status.TransactionType> type,
@@ -5910,6 +6248,11 @@ class $$TransactionsTableFilterComposer
 
   ColumnFilters<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -6020,6 +6363,11 @@ class $$TransactionsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -6113,6 +6461,11 @@ class $$TransactionsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -6203,6 +6556,7 @@ class $$TransactionsTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<domain_status.TransactionType> type =
@@ -6223,6 +6577,7 @@ class $$TransactionsTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 type: type,
@@ -6243,6 +6598,7 @@ class $$TransactionsTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required domain_status.TransactionType type,
@@ -6262,6 +6618,7 @@ class $$TransactionsTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 type: type,
@@ -6307,6 +6664,7 @@ typedef $$ActivitiesTableCreateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       required String title,
@@ -6323,6 +6681,7 @@ typedef $$ActivitiesTableUpdateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       Value<String> title,
@@ -6356,6 +6715,11 @@ class $$ActivitiesTableFilterComposer
 
   ColumnFilters<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -6439,6 +6803,11 @@ class $$ActivitiesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -6512,6 +6881,11 @@ class $$ActivitiesTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -6582,6 +6956,7 @@ class $$ActivitiesTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<String> title = const Value.absent(),
@@ -6597,6 +6972,7 @@ class $$ActivitiesTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 title: title,
@@ -6613,6 +6989,7 @@ class $$ActivitiesTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required String title,
@@ -6628,6 +7005,7 @@ class $$ActivitiesTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 title: title,
@@ -6669,6 +7047,7 @@ typedef $$MosqueProfilesTableCreateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       required String name,
       Value<String?> address,
@@ -6682,6 +7061,7 @@ typedef $$MosqueProfilesTableUpdateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String> name,
       Value<String?> address,
@@ -6712,6 +7092,11 @@ class $$MosqueProfilesTableFilterComposer
 
   ColumnFilters<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -6780,6 +7165,11 @@ class $$MosqueProfilesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -6835,6 +7225,11 @@ class $$MosqueProfilesTableAnnotationComposer
 
   GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => column,
   );
 
@@ -6903,6 +7298,7 @@ class $$MosqueProfilesTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String> name = const Value.absent(),
                 Value<String?> address = const Value.absent(),
@@ -6915,6 +7311,7 @@ class $$MosqueProfilesTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 name: name,
                 address: address,
@@ -6928,6 +7325,7 @@ class $$MosqueProfilesTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 required String name,
                 Value<String?> address = const Value.absent(),
@@ -6940,6 +7338,7 @@ class $$MosqueProfilesTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 name: name,
                 address: address,
@@ -7539,6 +7938,7 @@ typedef $$QurbanPackagesTableCreateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       required String name,
@@ -7553,6 +7953,7 @@ typedef $$QurbanPackagesTableUpdateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       Value<String> name,
@@ -7584,6 +7985,11 @@ class $$QurbanPackagesTableFilterComposer
 
   ColumnFilters<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -7657,6 +8063,11 @@ class $$QurbanPackagesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -7717,6 +8128,11 @@ class $$QurbanPackagesTableAnnotationComposer
 
   GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => column,
   );
 
@@ -7790,6 +8206,7 @@ class $$QurbanPackagesTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<String> name = const Value.absent(),
@@ -7803,6 +8220,7 @@ class $$QurbanPackagesTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 name: name,
@@ -7817,6 +8235,7 @@ class $$QurbanPackagesTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required String name,
@@ -7830,6 +8249,7 @@ class $$QurbanPackagesTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 name: name,
@@ -7873,6 +8293,7 @@ typedef $$QurbanParticipantsTableCreateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       required String name,
@@ -7891,6 +8312,7 @@ typedef $$QurbanParticipantsTableUpdateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       Value<String> name,
@@ -7926,6 +8348,11 @@ class $$QurbanParticipantsTableFilterComposer
 
   ColumnFilters<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -8019,6 +8446,11 @@ class $$QurbanParticipantsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -8099,6 +8531,11 @@ class $$QurbanParticipantsTableAnnotationComposer
 
   GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => column,
   );
 
@@ -8191,6 +8628,7 @@ class $$QurbanParticipantsTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<String> name = const Value.absent(),
@@ -8208,6 +8646,7 @@ class $$QurbanParticipantsTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 name: name,
@@ -8226,6 +8665,7 @@ class $$QurbanParticipantsTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required String name,
@@ -8243,6 +8683,7 @@ class $$QurbanParticipantsTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 name: name,
@@ -8290,6 +8731,7 @@ typedef $$QurbanPaymentsTableCreateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       required int participantId,
@@ -8306,6 +8748,7 @@ typedef $$QurbanPaymentsTableUpdateCompanionBuilder =
       Value<int> localRevision,
       Value<String?> syncError,
       Value<int?> syncErrorRevision,
+      Value<String?> serverVersion,
       Value<int> id,
       Value<String?> remoteId,
       Value<int> participantId,
@@ -8339,6 +8782,11 @@ class $$QurbanPaymentsTableFilterComposer
 
   ColumnFilters<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -8422,6 +8870,11 @@ class $$QurbanPaymentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -8492,6 +8945,11 @@ class $$QurbanPaymentsTableAnnotationComposer
 
   GeneratedColumn<int> get syncErrorRevision => $composableBuilder(
     column: $table.syncErrorRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get serverVersion => $composableBuilder(
+    column: $table.serverVersion,
     builder: (column) => column,
   );
 
@@ -8575,6 +9033,7 @@ class $$QurbanPaymentsTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 Value<int> participantId = const Value.absent(),
@@ -8590,6 +9049,7 @@ class $$QurbanPaymentsTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 participantId: participantId,
@@ -8606,6 +9066,7 @@ class $$QurbanPaymentsTableTableManager
                 Value<int> localRevision = const Value.absent(),
                 Value<String?> syncError = const Value.absent(),
                 Value<int?> syncErrorRevision = const Value.absent(),
+                Value<String?> serverVersion = const Value.absent(),
                 Value<int> id = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
                 required int participantId,
@@ -8621,6 +9082,7 @@ class $$QurbanPaymentsTableTableManager
                 localRevision: localRevision,
                 syncError: syncError,
                 syncErrorRevision: syncErrorRevision,
+                serverVersion: serverVersion,
                 id: id,
                 remoteId: remoteId,
                 participantId: participantId,

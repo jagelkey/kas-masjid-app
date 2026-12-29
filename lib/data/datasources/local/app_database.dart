@@ -50,10 +50,15 @@ class StringListConverter extends TypeConverter<List<String>, String> {
 ///   (RLS, constraint, ...). Such a row is not retried until it changes again
 ///   (or the user taps "Coba lagi" in Sync Center), instead of failing every
 ///   sync forever.
+/// * [serverVersion] (schema v9) is the server `updated_at` this copy was last
+///   seen at. An edit is only written over that version (see row_version.dart).
+///   Unlike updatedAt it is never touched by local edits and keeps the
+///   server's full precision.
 mixin SyncTracking on Table {
   IntColumn get localRevision => integer().withDefault(const Constant(0))();
   TextColumn get syncError => text().nullable()();
   IntColumn get syncErrorRevision => integer().nullable()();
+  TextColumn get serverVersion => text().nullable()();
 }
 
 @DataClassName('TransactionEntity')
@@ -212,7 +217,7 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 8;
+  int get schemaVersion => 9;
 
   /// Content (+ sync_status) columns per table whose change bumps
   /// local_revision. Deliberately excludes remote_id, updated_at and the
@@ -495,6 +500,33 @@ class AppDatabase extends _$AppDatabase {
             }
           }
           await _createRevisionTriggers();
+        }
+
+        if (from < 9) {
+          for (final TableInfo table in [
+            transactions,
+            qurbanPackages,
+            qurbanParticipants,
+            qurbanPayments,
+            activities,
+            mosqueProfiles,
+          ]) {
+            final name = table.actualTableName;
+            try {
+              await customStatement(
+                'ALTER TABLE $name ADD COLUMN server_version TEXT',
+              );
+            } catch (e) {
+              debugPrint('Migration step (from<9, $name.server_version): $e');
+            }
+            // For rows already synced, updated_at is the server's own time
+            // (to the second); for pending ones it is this phone's clock.
+            await customStatement(
+              "UPDATE $name SET server_version = 's:' || updated_at "
+              'WHERE sync_status = ? AND updated_at IS NOT NULL',
+              [domain_status.SyncStatus.synced.index],
+            );
+          }
         }
       },
       beforeOpen: (details) async {

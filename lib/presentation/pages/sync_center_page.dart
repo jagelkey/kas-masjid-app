@@ -5,6 +5,8 @@ import 'package:get_it/get_it.dart';
 import 'package:go_router/go_router.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
 import 'package:masjid_app/data/datasources/local/app_database.dart';
+import 'package:masjid_app/data/datasources/remote/row_version.dart';
+import 'package:masjid_app/data/datasources/remote/sync_service.dart';
 import 'package:masjid_app/domain/entities/transaction.dart';
 import 'package:masjid_app/presentation/blocs/sync/sync_cubit.dart';
 import 'package:masjid_app/presentation/widgets/app_components.dart';
@@ -156,6 +158,28 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
     if (!mounted) return;
     _refresh();
     await context.read<SyncCubit>().forceSync();
+  }
+
+  Future<void> _resolveConflict(
+    _RejectedItem item, {
+    required bool keepMine,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final cubit = context.read<SyncCubit>();
+    try {
+      await GetIt.I<SyncService>().resolveConflict(
+        item.table.actualTableName,
+        item.id,
+        keepMine: keepMine,
+      );
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Belum bisa: $e')));
+      if (mounted) _refresh();
+      return;
+    }
+    if (!mounted) return;
+    _refresh();
+    await cubit.forceSync();
   }
 
   @override
@@ -314,23 +338,43 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
                   ),
                 ],
               ),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => context.go(item.route),
-                      child: const Text('Buka data'),
+              if (item.message.startsWith(syncConflictPrefix))
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () =>
+                            _resolveConflict(item, keepMine: false),
+                        child: const Text('Pakai versi server'),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => _retryRejected(item),
-                      child: const Text('Kirim lagi'),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _resolveConflict(item, keepMine: true),
+                        child: const Text('Kirim versi saya'),
+                      ),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => context.go(item.route),
+                        child: const Text('Buka data'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _retryRejected(item),
+                        child: const Text('Kirim lagi'),
+                      ),
+                    ),
+                  ],
+                ),
             ],
           ),
         ),
