@@ -1,0 +1,8 @@
+# Akhiran baris dinormalisasi ke LF di repo.
+* text=auto
+*.sh text eol=lf
+*.bat text eol=crlf
+*.png binary
+*.ico binary
+*.wasm binary
+supabase/full_setup.sql linguist-generated

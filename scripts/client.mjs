@@ -5,6 +5,9 @@
 //  dari SUPABASE_ACCESS_TOKEN (env OS) atau dari `.env` di akar repo (berkas
 //  itu di-ignore git). Cukup isi sekali per mesin.
 //
+//  Klien yang projectnya milik akun Supabase lain: isi SUPABASE_ACCESS_TOKEN di
+//  clients/<slug>/client.env; token itu dipakai khusus untuk klien tersebut.
+//
 //    node scripts/client.mjs doctor             periksa mesin siap onboarding
 //    node scripts/client.mjs new <slug> [--region ap-southeast-1] [--dry-run]
 //        Buat project Supabase baru, terapkan semua migrasi, deploy Edge
@@ -23,7 +26,8 @@
 //    node scripts/client.mjs release <slug> [opsi terbit_update] --jalankan
 //        Terbitkan APK ke pembaruan otomatis (lihat docs/PEMBARUAN_OTOMATIS.md)
 //    node scripts/client.mjs list               daftar klien
-//    node scripts/client.mjs clean              hapus cache build & APK versi lama
+//    node scripts/client.mjs clean              hapus sampah build & APK lama (build tetap cepat)
+//    node scripts/client.mjs clean --all        + cache Gradle/Flutter (build berikutnya lambat)
 //
 //  Hanya SUPABASE_URL + SUPABASE_ANON_KEY yang boleh masuk APK. Password DB
 //  dan access token tetap di mesin ini.
@@ -68,6 +72,11 @@ export function genPassword(panjang = 28) {
   return p;
 }
 
+/** Token klien (project di akun Supabase lain) mengalahkan token vendor. */
+export function tokenKlien(klien, global) {
+  return klien?.SUPABASE_ACCESS_TOKEN || global?.SUPABASE_ACCESS_TOKEN || null;
+}
+
 /** `supabase projects create -o json` -> ref (20 huruf kecil). */
 export function refDariOutput(teks) {
   try {
@@ -79,8 +88,13 @@ export function refDariOutput(teks) {
   return m ? m[1] : null;
 }
 
+/** Key publik untuk app: `anon` lama, atau `sb_publishable_` (Supabase menghapus
+ *  anon di awal 2027 dan project baru bisa tidak memilikinya). Tidak pernah
+ *  mengembalikan key rahasia. */
 export function anonKeyDari(daftar) {
-  const k = (Array.isArray(daftar) ? daftar : []).find((x) => x?.name === "anon" && x?.api_key);
+  const l = Array.isArray(daftar) ? daftar : [];
+  const k = l.find((x) => x?.name === "anon" && x?.api_key)
+    ?? l.find((x) => x?.type === "publishable" && x?.api_key?.startsWith("sb_publishable_"));
   return k ? k.api_key : null;
 }
 
@@ -91,6 +105,17 @@ export function dartDefines(env) {
   const d = [`--dart-define=SUPABASE_URL=${env.SUPABASE_URL}`, `--dart-define=SUPABASE_ANON_KEY=${env.SUPABASE_ANON_KEY}`];
   if (env.UPDATE_REPO) d.push(`--dart-define=UPDATE_REPO=${env.UPDATE_REPO}`);
   return d;
+}
+
+/** APP_ID_SUFFIX / APP_NAME di client.env -> properti Gradle untuk `flutter build`. */
+export function gradleArgs(klien) {
+  const args = [];
+  if (klien.APP_ID_SUFFIX) {
+    if (!/^[a-z][a-z0-9_]*$/.test(klien.APP_ID_SUFFIX)) throw new Error(`APP_ID_SUFFIX tidak valid: "${klien.APP_ID_SUFFIX}" (huruf kecil, angka, _).`);
+    args.push(`--android-project-arg=appIdSuffix=${klien.APP_ID_SUFFIX}`);
+  }
+  if (klien.APP_NAME) args.push(`--android-project-arg=appName=${klien.APP_NAME}`);
+  return args;
 }
 
 /** Argumen yang aman dicetak: tanpa nilai --db-password dan tanpa dart-define. */
@@ -246,8 +271,8 @@ function migrasi(slug, { dry = false } = {}) {
   const k = bacaKlien(slug);
   const ref = k.SUPABASE_PROJECT_REF || gagal(`SUPABASE_PROJECT_REF kosong untuk ${slug}`);
   const pw = k.SUPABASE_DB_PASSWORD || gagal(`SUPABASE_DB_PASSWORD kosong untuk ${slug}`);
-  const g = envGlobal();
-  const env = { SUPABASE_DB_PASSWORD: pw, ...(g.SUPABASE_ACCESS_TOKEN ? { SUPABASE_ACCESS_TOKEN: g.SUPABASE_ACCESS_TOKEN } : {}) };
+  const token = tokenKlien(k, envGlobal());
+  const env = { SUPABASE_DB_PASSWORD: pw, ...(token ? { SUPABASE_ACCESS_TOKEN: token } : {}) };
   log(`\n== ${slug} (${ref}) ==`);
   jalankan("supabase", ["link", "--project-ref", ref, "--yes"], { env });
   jalankan("supabase", ["db", "push", "--include-all", "--yes", ...(dry ? ["--dry-run"] : [])], { env });
@@ -259,7 +284,7 @@ async function klienBaru(slug, opt) {
   const lama = existsSync(berkasKlien(slug)) ? bacaKlien(slug) : null;
   if (lama && !lama.SETUP_BELUM_SELESAI) gagal(`Klien "${slug}" sudah ada (clients/${slug}/client.env).`);
   const g = envGlobal();
-  const token = g.SUPABASE_ACCESS_TOKEN;
+  const token = tokenKlien(lama, g);
   const region = opt.region ?? g.SUPABASE_REGION ?? "ap-southeast-1";
   const nama = `app-kasi-masjid-${slug}`;
   if (opt["dry-run"]) {
@@ -332,7 +357,7 @@ function bangun(slug, opt) {
   for (const d of ["flutter-apk", "apk"]) rmSync(join(akar, "build", "app", "outputs", d), { recursive: true, force: true });
   if (!existsSync(join(akar, ".dart_tool", "package_config.json"))) jalankan("flutter", ["pub", "get"]);
   const abi = opt["all-abi"] ? [] : ["--target-platform", "android-arm64"];
-  jalankan("flutter", ["build", "apk", "--release", "--split-per-abi", ...abi, ...defines]);
+  jalankan("flutter", ["build", "apk", "--release", "--split-per-abi", ...abi, ...defines, ...gradleArgs(k)]);
   const keluar = join(akar, "build", "app", "outputs", "flutter-apk");
   const versi = versiPubspec();
   const tujuan = join(dirDist, slug);
@@ -435,10 +460,16 @@ async function doctor() {
   if (bermasalah) gagal(`${bermasalah} masalah perlu diperbaiki.`);
 }
 
-function bersihkan() {
-  for (const d of ["build", join(".dart_tool", "flutter_build"), join("android", ".gradle"), join("android", ".kotlin")]) {
-    rmSync(join(akar, d), { recursive: true, force: true });
-  }
+/** Folder yang dibuang "clean". Bawaan hanya sampah yang tidak dipakai build
+ *  berikutnya; [semua] membuang juga cache Gradle/Flutter. */
+export function folderBersih(semua = false) {
+  return semua
+    ? ["build", ".dart_tool/flutter_build", "android/.gradle", "android/.kotlin"]
+    : ["build/app/outputs", "build/test_cache", "build/unit_test_assets", "build/web", "build/reports"];
+}
+
+function bersihkan(opt) {
+  for (const d of folderBersih(!!opt.all)) rmSync(join(akar, d), { recursive: true, force: true });
   for (const s of isiFolder(dirDist)) {
     rmSync(join(dirDist, s, "web"), { recursive: true, force: true });
     hapusApkLama(s);
@@ -452,7 +483,7 @@ export async function main(argv = process.argv.slice(2)) {
   switch (cmd) {
     case "new": return klienBaru(pos[0], opt);
     case "doctor": return doctor();
-    case "clean": return bersihkan();
+    case "clean": return bersihkan(opt);
     case "migrate": {
       const target = opt.all ? daftarKlien() : [pos[0] ?? gagal("Pakai: migrate <slug> | --all")];
       if (!target.length) gagal("Belum ada klien.");
