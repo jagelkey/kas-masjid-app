@@ -5,6 +5,9 @@
 //  dari SUPABASE_ACCESS_TOKEN (env OS) atau dari `.env` di akar repo (berkas
 //  itu di-ignore git). Cukup isi sekali per mesin.
 //
+//  Klien yang projectnya milik akun Supabase lain: isi SUPABASE_ACCESS_TOKEN di
+//  clients/<slug>/client.env; token itu dipakai khusus untuk klien tersebut.
+//
 //    node scripts/client.mjs doctor             periksa mesin siap onboarding
 //    node scripts/client.mjs new <slug> [--region ap-southeast-1] [--dry-run]
 //        Buat project Supabase baru, terapkan semua migrasi, deploy Edge
@@ -69,6 +72,11 @@ export function genPassword(panjang = 28) {
   return p;
 }
 
+/** Token klien (project di akun Supabase lain) mengalahkan token vendor. */
+export function tokenKlien(klien, global) {
+  return klien?.SUPABASE_ACCESS_TOKEN || global?.SUPABASE_ACCESS_TOKEN || null;
+}
+
 /** `supabase projects create -o json` -> ref (20 huruf kecil). */
 export function refDariOutput(teks) {
   try {
@@ -97,6 +105,17 @@ export function dartDefines(env) {
   const d = [`--dart-define=SUPABASE_URL=${env.SUPABASE_URL}`, `--dart-define=SUPABASE_ANON_KEY=${env.SUPABASE_ANON_KEY}`];
   if (env.UPDATE_REPO) d.push(`--dart-define=UPDATE_REPO=${env.UPDATE_REPO}`);
   return d;
+}
+
+/** APP_ID_SUFFIX / APP_NAME di client.env -> properti Gradle untuk `flutter build`. */
+export function gradleArgs(klien) {
+  const args = [];
+  if (klien.APP_ID_SUFFIX) {
+    if (!/^[a-z][a-z0-9_]*$/.test(klien.APP_ID_SUFFIX)) throw new Error(`APP_ID_SUFFIX tidak valid: "${klien.APP_ID_SUFFIX}" (huruf kecil, angka, _).`);
+    args.push(`--android-project-arg=appIdSuffix=${klien.APP_ID_SUFFIX}`);
+  }
+  if (klien.APP_NAME) args.push(`--android-project-arg=appName=${klien.APP_NAME}`);
+  return args;
 }
 
 /** Argumen yang aman dicetak: tanpa nilai --db-password dan tanpa dart-define. */
@@ -252,8 +271,8 @@ function migrasi(slug, { dry = false } = {}) {
   const k = bacaKlien(slug);
   const ref = k.SUPABASE_PROJECT_REF || gagal(`SUPABASE_PROJECT_REF kosong untuk ${slug}`);
   const pw = k.SUPABASE_DB_PASSWORD || gagal(`SUPABASE_DB_PASSWORD kosong untuk ${slug}`);
-  const g = envGlobal();
-  const env = { SUPABASE_DB_PASSWORD: pw, ...(g.SUPABASE_ACCESS_TOKEN ? { SUPABASE_ACCESS_TOKEN: g.SUPABASE_ACCESS_TOKEN } : {}) };
+  const token = tokenKlien(k, envGlobal());
+  const env = { SUPABASE_DB_PASSWORD: pw, ...(token ? { SUPABASE_ACCESS_TOKEN: token } : {}) };
   log(`\n== ${slug} (${ref}) ==`);
   jalankan("supabase", ["link", "--project-ref", ref, "--yes"], { env });
   jalankan("supabase", ["db", "push", "--include-all", "--yes", ...(dry ? ["--dry-run"] : [])], { env });
@@ -265,7 +284,7 @@ async function klienBaru(slug, opt) {
   const lama = existsSync(berkasKlien(slug)) ? bacaKlien(slug) : null;
   if (lama && !lama.SETUP_BELUM_SELESAI) gagal(`Klien "${slug}" sudah ada (clients/${slug}/client.env).`);
   const g = envGlobal();
-  const token = g.SUPABASE_ACCESS_TOKEN;
+  const token = tokenKlien(lama, g);
   const region = opt.region ?? g.SUPABASE_REGION ?? "ap-southeast-1";
   const nama = `app-kasi-masjid-${slug}`;
   if (opt["dry-run"]) {
@@ -338,7 +357,7 @@ function bangun(slug, opt) {
   for (const d of ["flutter-apk", "apk"]) rmSync(join(akar, "build", "app", "outputs", d), { recursive: true, force: true });
   if (!existsSync(join(akar, ".dart_tool", "package_config.json"))) jalankan("flutter", ["pub", "get"]);
   const abi = opt["all-abi"] ? [] : ["--target-platform", "android-arm64"];
-  jalankan("flutter", ["build", "apk", "--release", "--split-per-abi", ...abi, ...defines]);
+  jalankan("flutter", ["build", "apk", "--release", "--split-per-abi", ...abi, ...defines, ...gradleArgs(k)]);
   const keluar = join(akar, "build", "app", "outputs", "flutter-apk");
   const versi = versiPubspec();
   const tujuan = join(dirDist, slug);

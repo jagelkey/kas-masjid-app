@@ -14,6 +14,11 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Per klien (scripts/client.mjs): ID dan nama sendiri supaya app dua masjid bisa
+// terpasang berdampingan. Kosong = ID dan nama bawaan.
+val appIdSuffix = (project.findProperty("appIdSuffix") as String?).orEmpty()
+val appName = (project.findProperty("appName") as String?) ?: "Aplikasi Masjid"
+
 android {
     namespace = "com.masjidapp.masjid_app"
     compileSdk = flutter.compileSdkVersion
@@ -30,7 +35,9 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.masjidapp.masjid_app"
+        applicationId = "com.masjidapp.masjid_app" +
+            if (appIdSuffix.isEmpty()) "" else ".$appIdSuffix"
+        manifestPlaceholders["appName"] = appName
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

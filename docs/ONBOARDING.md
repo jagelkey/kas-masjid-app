@@ -34,6 +34,22 @@ Kredensial tersimpan di `clients/<slug>/client.env` (di-ignore git — **cadangk
 folder `clients/` di tempat aman**, password database hanya ada di situ).
 Admin pertama dibuat dari layar **Daftarkan Masjid Baru** di app.
 
+## Project sudah dibuat sendiri oleh masjid (akun Supabase lain)
+
+Buat `clients/<slug>/client.env` berisi `SUPABASE_PROJECT_REF`, `SUPABASE_URL`,
+`SUPABASE_ANON_KEY` (pakai key `publishable`), `SUPABASE_DB_PASSWORD`,
+`SUPABASE_ACCESS_TOKEN` (token akun pemilik project) dan
+`SETUP_BELUM_SELESAI=1`, lalu jalankan `node scripts/client.mjs new <slug>`.
+Tidak ada project baru yang dibuat; `migrate --all` memakai token klien itu.
+
+## Dua masjid di satu HP
+
+Bawaannya semua klien memakai ID Android yang sama, jadi satu HP hanya memuat
+satu. Untuk klien **baru**, isi `APP_ID_SUFFIX=<huruf/angka>` dan
+`APP_NAME=<nama di layar utama>` di `clients/<slug>/client.env` sebelum `build`.
+Jangan ubah pada klien yang appnya sudah terpasang di HP pengguna: ID baru
+dianggap app lain, sehingga pembaruan tidak menimpa yang lama.
+
 ## Migrasi backend ke semua klien (setelah menambah file di `supabase/migrations/`)
 
 ```powershell

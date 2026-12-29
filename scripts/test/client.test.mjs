@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig, folderBersih,
+  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig, folderBersih, tokenKlien, gradleArgs,
 } from "../client.mjs";
 import { readdirSync } from "node:fs";
 
@@ -91,4 +91,18 @@ test("storeFileDari: escape Java properties", () => {
   assert.equal(storeFileDari("a=1\nstoreFile=D\\:\\\\k\\\\x.jks\n"), "D:\\k\\x.jks");
   assert.equal(storeFileDari("storeFile=D:/k/x.jks"), "D:/k/x.jks");
   assert.equal(storeFileDari("keyAlias=a"), null);
+});
+
+test("tokenKlien: token klien mengalahkan token vendor", () => {
+  const vendor = { SUPABASE_ACCESS_TOKEN: "v" };
+  assert.equal(tokenKlien({ SUPABASE_ACCESS_TOKEN: "k" }, vendor), "k");
+  assert.equal(tokenKlien({}, vendor), "v");
+  assert.equal(tokenKlien(null, {}), null);
+});
+
+test("gradleArgs: ID dan nama app per klien, bawaan bila kosong", () => {
+  assert.deepEqual(gradleArgs({}), []);
+  assert.deepEqual(gradleArgs({ APP_ID_SUFFIX: "alquba", APP_NAME: "Masjid Al-Quba" }),
+    ["--android-project-arg=appIdSuffix=alquba", "--android-project-arg=appName=Masjid Al-Quba"]);
+  assert.throws(() => gradleArgs({ APP_ID_SUFFIX: "al-quba" }), /APP_ID_SUFFIX/);
 });
