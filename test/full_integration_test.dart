@@ -9,6 +9,8 @@ import 'package:masjid_app/domain/entities/transaction.dart' as domain;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'support/remote_backend.dart';
+
 void main() {
   const supabaseUrl = String.fromEnvironment('TEST_SUPABASE_URL');
   const supabaseAnonKey = String.fromEnvironment('TEST_SUPABASE_ANON_KEY');
@@ -47,6 +49,7 @@ void main() {
       return;
     }
 
+    useRealNetwork();
     SharedPreferences.setMockInitialValues({});
     await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
     supabase = Supabase.instance.client;
@@ -56,12 +59,14 @@ void main() {
     );
   });
 
-  setUp(() {
+  setUp(() async {
     db = AppDatabase(NativeDatabase.memory());
     syncService = SyncService(db);
+    if (supabase != null) await syncNow(syncService);
   });
 
   tearDown(() async {
+    syncService.dispose();
     await db.close();
   });
 
@@ -100,7 +105,7 @@ void main() {
     expect(localTx.syncStatus, domain.SyncStatus.pendingCreate);
     expect(localTx.remoteId, isNull);
 
-    final result = await syncService.syncData();
+    final result = await syncNow(syncService);
     if (!result.isSuccess) {
       debugPrint('Sync Errors: ${result.errors}');
     }
