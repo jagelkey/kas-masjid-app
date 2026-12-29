@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig, folderBersih, tokenKlien, gradleArgs, kunciAdminDari, pulihkanAkun,
+  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig, folderBersih, tokenKlien, gradleArgs, kunciAdminDari, pulihkanAkun, bukanRilis,
 } from "../client.mjs";
 import { readdirSync } from "node:fs";
 
@@ -44,8 +44,10 @@ test("anonKeyDari: project tanpa anon memakai publishable, tidak pernah secret",
 });
 
 test("folderBersih: bawaan menyisakan cache yang mempercepat build", () => {
-  for (const d of folderBersih()) assert.ok(d.startsWith("build/") && !d.includes("intermediates"), d);
+  for (const d of folderBersih()) assert.ok(!d.includes("intermediates") && !d.startsWith("android/") && d !== "build", d);
   assert.ok(folderBersih(true).includes("build"));
+  assert.ok(bukanRilis("debug") && bukanRilis("debug-mergeJavaRes") && bukanRilis("profile"));
+  assert.ok(!bukanRilis("release") && !bukanRilis("release-mergeJavaRes"));
 });
 
 test("migrasi: versi (angka di depan nama berkas) unik", () => {

@@ -8,7 +8,7 @@
 //  Klien yang projectnya milik akun Supabase lain: isi SUPABASE_ACCESS_TOKEN di
 //  clients/<slug>/client.env; token itu dipakai khusus untuk klien tersebut.
 //
-//    node scripts/client.mjs doctor             periksa mesin siap onboarding
+//    node scripts/client.mjs doctor             periksa mesin, token, dan project tiap klien
 //    node scripts/client.mjs new <slug> [--region ap-southeast-1] [--dry-run]
 //        Buat project Supabase baru, terapkan semua migrasi, deploy Edge
 //        Function, matikan "confirm email", simpan kredensial ke
@@ -507,21 +507,43 @@ async function doctor() {
     const k = bacaKlien(s);
     const kurang = ["SUPABASE_PROJECT_REF", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_DB_PASSWORD"].filter((x) => !k[x]);
     cek(!kurang.length && !k.SETUP_BELUM_SELESAI, `Klien ${s}: ${kurang.length ? "kurang " + kurang.join(", ") : k.SETUP_BELUM_SELESAI ? "setup belum selesai" : "lengkap"}`);
+    // Token tiap klien bisa berbeda dan bisa kedaluwarsa; project gratis bisa
+    // dijeda. Keduanya membuat "migrate" gagal, jadi diperiksa di sini.
+    const token = tokenKlien(k, g);
+    if (!token || !k.SUPABASE_PROJECT_REF) continue;
+    try {
+      const p = await apiSupabase(token, "GET", `/projects/${k.SUPABASE_PROJECT_REF}`);
+      cek(p?.status === "ACTIVE_HEALTHY", `Klien ${s}: project bisa diakses, status ${p?.status ?? "tidak diketahui"}`);
+    } catch (e) { cek(false, `Klien ${s}: token tidak bisa mengakses project (${e.message})`); }
   }
   log("\nCadangkan di luar laptop ini: folder clients/, berkas .env, android/key.properties, dan keystore.");
   if (bermasalah) gagal(`${bermasalah} masalah perlu diperbaiki.`);
 }
 
 /** Folder yang dibuang "clean". Bawaan hanya sampah yang tidak dipakai build
- *  berikutnya; [semua] membuang juga cache Gradle/Flutter. */
+ *  build rilis berikutnya; [semua] membuang juga cache Gradle/Flutter.
+ *  `.dart_tool/flutter_build` menyimpan satu folder per kombinasi dart-define
+ *  (tiap klien, tiap test) dan tidak pernah dibersihkan Flutter sendiri. */
 export function folderBersih(semua = false) {
   return semua
     ? ["build", ".dart_tool/flutter_build", "android/.gradle", "android/.kotlin"]
-    : ["build/app/outputs", "build/test_cache", "build/unit_test_assets", "build/web", "build/reports"];
+    : ["build/app/outputs", "build/test_cache", "build/unit_test_assets", "build/web", "build/reports", ".dart_tool/flutter_build"];
+}
+
+/** Sisa `flutter run` (debug/profile) di intermediates Gradle; rilis dibiarkan. */
+export function bukanRilis(nama) {
+  return /^(debug|profile)/i.test(nama);
 }
 
 function bersihkan(opt) {
   for (const d of folderBersih(!!opt.all)) rmSync(join(akar, d), { recursive: true, force: true });
+  const antara = join(akar, "build", "app", "intermediates");
+  for (const jenis of existsSync(antara) ? readdirSync(antara, { withFileTypes: true }) : []) {
+    if (!jenis.isDirectory()) continue;
+    for (const v of isiFolder(join(antara, jenis.name))) {
+      if (bukanRilis(v)) rmSync(join(antara, jenis.name, v), { recursive: true, force: true });
+    }
+  }
   for (const s of isiFolder(dirDist)) {
     rmSync(join(dirDist, s, "web"), { recursive: true, force: true });
     hapusApkLama(s);

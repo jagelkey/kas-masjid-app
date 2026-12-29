@@ -8,7 +8,8 @@ Satu masjid = satu project Supabase sendiri. Semua dikerjakan `scripts/client.mj
 1. `cp .env.example .env` lalu isi `SUPABASE_ACCESS_TOKEN` (Supabase → Account → Access Tokens).
    Berkas `.env` di-ignore git; token tidak pernah diketik lagi dan tidak pernah masuk APK.
 2. Keystore rilis ada di luar repo; arahkan `android/key.properties` ke sana.
-3. `node scripts/client.mjs doctor` — memeriksa alat, token, keystore, dan data klien.
+3. `node scripts/client.mjs doctor` — memeriksa alat, token, keystore, data klien,
+   dan apakah project tiap klien masih bisa diakses (jalankan sebelum `migrate`).
 
 ## Masjid baru
 
@@ -73,6 +74,7 @@ project; key itu tidak disimpan.
 ## Migrasi backend ke semua klien (setelah menambah file di `supabase/migrations/`)
 
 ```powershell
+node scripts/client.mjs doctor                    # token & project tiap klien sehat?
 node scripts/client.mjs migrate --all --dry-run   # lihat dulu
 node scripts/client.mjs migrate --all
 node scripts/build_full_setup.mjs                  # perbarui supabase/full_setup.sql
@@ -103,7 +105,9 @@ dibuat ulang (`build/`, `.dart_tool/`, `android/.gradle/`, `dist/`).
 | Folder | Isi | Aman dihapus? |
 |---|---|---|
 | `build/test_cache`, `build/web`, `build/app/outputs` | cache test, salinan hasil build | ya, `clean` |
-| `build/app/intermediates`, `.dart_tool/`, `android/.gradle/` | cache incremental | ya, `clean --all`; build berikutnya lambat |
+| `.dart_tool/flutter_build`, intermediates debug/profile | cache per klien/test, sisa `flutter run` | ya, `clean` |
+| intermediates rilis, `android/.gradle/` | cache incremental | ya, `clean --all`; build berikutnya lambat |
+| `.claude/worktrees/` | salinan kerja sesi Claude | ya, bila bersih: `git worktree remove <folder>` |
 | `dist/<slug>/` | APK rilis terbaru tiap klien | simpan |
 | `clients/`, `.env`, `android/key.properties`, keystore | kredensial & kunci tanda tangan | **jangan**, cadangkan |
 
