@@ -67,7 +67,10 @@ class MainPage extends StatelessWidget {
           showAppMessage(context, 'Sinkronisasi berhasil');
         } else if (!state.isSyncing &&
             !state.isSuccess &&
-            state.errorMessages.isNotEmpty) {
+            state.errorMessages.isNotEmpty &&
+            // A background sync that only lost the connection retries by
+            // itself; the banner on the home page is enough.
+            (state.userInitiated || !state.networkOnly)) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('Sinkronisasi gagal: ${state.errorMessages.first}'),

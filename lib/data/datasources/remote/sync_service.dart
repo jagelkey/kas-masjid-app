@@ -25,11 +25,40 @@ class SyncResult {
   final bool isSuccess;
   final List<String> errors;
 
-  SyncResult({required this.isSuccess, this.errors = const []});
+  /// The only thing that went wrong is the connection.
+  final bool networkOnly;
+
+  SyncResult({
+    required this.isSuccess,
+    this.errors = const [],
+    this.networkOnly = false,
+  });
 
   factory SyncResult.success() => SyncResult(isSuccess: true);
   factory SyncResult.failure(List<String> errors) =>
       SyncResult(isSuccess: false, errors: errors);
+
+  static const connectionLost =
+      'Koneksi internet terputus saat sinkronisasi. Data tetap tersimpan di '
+      'HP dan akan dikirim ulang.';
+
+  static final _networkError = RegExp(
+    'ClientException|SocketException|TimeoutException|HandshakeException|'
+    'AuthRetryableFetchException',
+  );
+
+  /// Dropped connections read as one plain sentence, not as exceptions with
+  /// server addresses; other errors stay, and come first.
+  factory SyncResult.of(List<String> errors) {
+    if (errors.isEmpty) return SyncResult.success();
+    final others = errors.where((e) => !_networkError.hasMatch(e)).toList();
+    if (others.length == errors.length) return SyncResult.failure(errors);
+    return SyncResult(
+      isSuccess: false,
+      errors: [...others, connectionLost],
+      networkOnly: others.isEmpty,
+    );
+  }
 }
 
 /// The server refused a write in a way a retry cannot fix (e.g. RLS silently
@@ -229,6 +258,15 @@ class SyncService {
   /// running: run once more when it ends instead of dropping the request.
   bool _resyncRequested = false;
   int _lastPendingCount = 0;
+
+  /// Waits before trying again after the connection dropped; after the last
+  /// one it is left to the next edit, reconnect or app resume.
+  static const _networkRetryDelays = [
+    Duration(seconds: 15),
+    Duration(minutes: 1),
+    Duration(minutes: 5),
+  ];
+  int _networkRetries = 0;
 
   /// Delay between a local write and the automatic push, so a burst of edits
   /// (a form save writes the row + its audit log) goes up in one sync.
@@ -712,14 +750,17 @@ class SyncService {
       _isSyncingController.add(false);
     }
 
-    if (_resyncRequested) {
+    final result = SyncResult.of(allErrors);
+    final dropped = result.errors.contains(SyncResult.connectionLost);
+    if (!dropped) _networkRetries = 0;
+    if (dropped && _networkRetries < _networkRetryDelays.length) {
+      _resyncRequested = false;
+      _scheduleAutoSync(_networkRetryDelays[_networkRetries++]);
+    } else if (_resyncRequested) {
       _resyncRequested = false;
       _scheduleAutoSync();
     }
 
-    final result = allErrors.isEmpty
-        ? SyncResult.success()
-        : SyncResult.failure(allErrors);
     _syncResultController.add(result);
     return result;
   }

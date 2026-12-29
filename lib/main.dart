@@ -4,9 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart' show Intl;
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:masjid_app/core/di/injection.dart';
+import 'package:masjid_app/core/network/retry_reads_client.dart';
 import 'package:masjid_app/core/router/app_router.dart';
 import 'package:masjid_app/core/theme/app_theme.dart';
 import 'package:masjid_app/presentation/blocs/transaction/transaction_bloc.dart';
@@ -82,6 +84,7 @@ Future<void> _bootstrapApp() async {
       await Supabase.initialize(
         url: Env.supabaseUrl,
         anonKey: Env.supabaseAnonKey,
+        httpClient: RetryReadsClient(http.Client()),
       );
     } catch (e) {
       debugPrint('Supabase init failed: $e');
