@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig, folderBersih, tokenKlien, gradleArgs,
+  anonKeyDari, apkLama, argsAman, storeFileDari, urutApk, dartDefines, formatEnv, genPassword, parseArgs, parseEnv, refDariOutput, validSlug, vercelConfig, folderBersih, tokenKlien, gradleArgs, kunciAdminDari, pulihkanAkun,
 } from "../client.mjs";
 import { readdirSync } from "node:fs";
 
@@ -106,3 +106,65 @@ test("gradleArgs: ID dan nama app per klien, bawaan bila kosong", () => {
     ["--android-project-arg=appIdSuffix=alquba", "--android-project-arg=appName=Masjid Al-Quba"]);
   assert.throws(() => gradleArgs({ APP_ID_SUFFIX: "al-quba" }), /APP_ID_SUFFIX/);
 });
+
+test("kunciAdminDari: secret key didahulukan, publik tidak pernah", () => {
+  const lama = { name: "service_role", type: "legacy", api_key: "eyJ.a.b" };
+  const baru = { name: "default", type: "secret", api_key: "sb_secret_x" };
+  const publik = { name: "anon", type: "legacy", api_key: "a" };
+  assert.equal(kunciAdminDari([publik, lama, baru]), "sb_secret_x");
+  assert.equal(kunciAdminDari([publik, lama]), "eyJ.a.b");
+  assert.equal(kunciAdminDari([publik, { name: "default", type: "secret", api_key: null }]), null);
+  assert.equal(kunciAdminDari(null), null);
+});
+
+/** Project palsu: dua halaman akun, profil, dan catatan permintaan. */
+function projectPalsu() {
+  const kirim = [];
+  const halaman = [[{ id: "u1", email: "lain@x.id" }], [{ id: "u2", email: "Admin@x.id" }], []];
+  const ambil = async (url, { method, headers, body }) => {
+    kirim.push({ method, url, headers, body });
+    const u = new URL(url);
+    const data = u.pathname === "/auth/v1/admin/users" ? { users: halaman[Number(u.searchParams.get("page")) - 1] ?? [] }
+      : u.pathname === "/rest/v1/profiles" ? [{ full_name: "Pak Admin", role: "admin" }]
+      : {};
+    return { ok: true, status: 200, json: async () => data, text: async () => "" };
+  };
+  return { kirim, ambil };
+}
+
+test("pulihkanAkun: tanpa --jalankan tidak mengubah apa pun", async () => {
+  const p = projectPalsu();
+  const h = await pulihkanAkun({ url: "https://p.test", key: "sb_secret_x", email: " admin@x.id ", ambil: p.ambil });
+  assert.equal(h.sandi, null);
+  assert.equal(h.profil.role, "admin");
+  assert.ok(p.kirim.every((k) => k.method === "GET"));
+});
+
+test("pulihkanAkun: sandi baru dikirim ke akun yang tepat", async () => {
+  const p = projectPalsu();
+  const h = await pulihkanAkun({ url: "https://p.test", key: "sb_secret_x", email: "admin@x.id", jalankan: true, ambil: p.ambil });
+  const put = p.kirim.filter((k) => k.method === "PUT");
+  assert.equal(put.length, 1);
+  assert.equal(put[0].url, "https://p.test/auth/v1/admin/users/u2");
+  assert.deepEqual(JSON.parse(put[0].body), { password: h.sandi });
+  assert.ok(h.sandi.length >= 12);
+});
+
+test("pulihkanAkun: sb_secret_ hanya di apikey, JWT lama juga di Authorization", async () => {
+  for (const [key, auth] of [["sb_secret_x", undefined], ["eyJ.a.b", "Bearer eyJ.a.b"]]) {
+    const p = projectPalsu();
+    await pulihkanAkun({ url: "https://p.test", key, email: "admin@x.id", ambil: p.ambil });
+    assert.equal(p.kirim[0].headers.apikey, key);
+    assert.equal(p.kirim[0].headers.Authorization, auth);
+  }
+});
+
+test("pulihkanAkun: email tidak dikenal berhenti tanpa mengubah", async () => {
+  const p = projectPalsu();
+  await assert.rejects(
+    pulihkanAkun({ url: "https://p.test", key: "k", email: "siapa@x.id", jalankan: true, ambil: p.ambil }),
+    /Tidak ada akun/,
+  );
+  assert.ok(p.kirim.every((k) => k.method === "GET"));
+});
+

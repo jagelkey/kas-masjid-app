@@ -50,6 +50,26 @@ satu. Untuk klien **baru**, isi `APP_ID_SUFFIX=<huruf/angka>` dan
 Jangan ubah pada klien yang appnya sudah terpasang di HP pengguna: ID baru
 dianggap app lain, sehingga pembaruan tidak menimpa yang lama.
 
+## Lupa kata sandi
+
+Aplikasi tidak mengirim email reset. Pengguna diarahkan ke admin/ketua
+(**Pengaturan → Pengguna**, ketuk pengguna, isi **Kata sandi baru**). Akun admin
+hanya bisa diganti admin lain, atau oleh pemiliknya di **Profil saya** selama
+masih masuk di salah satu perangkat.
+
+Bila admin satu-satunya terkunci, vendor yang memulihkan. Pastikan dulu yang
+meminta benar pengurus masjid itu (hubungi nomor yang sudah Anda kenal):
+
+```powershell
+node scripts/client.mjs reset-password al-althaf admin@contoh.id             # lihat akunnya
+node scripts/client.mjs reset-password al-althaf admin@contoh.id --jalankan  # buat sandi sementara
+```
+
+Sandi sementara dicetak sekali. Kirim lewat jalur pribadi dan minta pemiliknya
+segera menggantinya di **Profil saya**. Perintah ini memakai
+`SUPABASE_ACCESS_TOKEN` yang sama dengan perintah lain untuk membaca key admin
+project; key itu tidak disimpan.
+
 ## Migrasi backend ke semua klien (setelah menambah file di `supabase/migrations/`)
 
 ```powershell
