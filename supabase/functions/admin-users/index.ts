@@ -17,6 +17,11 @@ type RequestBody = {
 };
 
 const allowedRoles = new Set(["admin", "ketua"]);
+// Roles with cash access. A ketua has none, so they may not create, change or
+// delete such an account: they could then sign in with it.
+const cashRoles = new Set(["admin", "bendahara"]);
+const CASH_ACCOUNT_MESSAGE =
+  "Hanya admin yang bisa mengelola akun admin dan bendahara";
 const validUserRoles = new Set([
   "admin",
   "ketua",
@@ -188,13 +193,8 @@ serve(async (req) => {
         );
       }
 
-      // Only an admin may create an admin account (ketua is blocked to keep
-      // the single-bootstrap-admin model intact).
-      if (role === "admin" && callerRole !== "admin") {
-        return jsonResponse(
-          { success: false, error: "Only an admin can create an admin account" },
-          403,
-        );
+      if (cashRoles.has(role) && callerRole !== "admin") {
+        return jsonResponse({ success: false, error: CASH_ACCOUNT_MESSAGE }, 403);
       }
 
       if (await usernameTaken(admin, body.username)) {
@@ -256,22 +256,17 @@ serve(async (req) => {
         return jsonResponse({ success: false, error: "user_id is required" }, 400);
       }
 
-      // A ketua may not grant admin, nor modify/demote an existing admin.
+      // A ketua may not grant a cash role, nor modify an account that has one.
       if (callerRole !== "admin") {
-        const { data: targetProfile } = await admin
+        const { data: targetProfile, error: targetError } = await admin
           .from("profiles")
           .select("id, role")
           .eq("id", body.user_id)
           .maybeSingle();
-        const targetRole = targetProfile?.role ?? "";
-        if (role === "admin" || targetRole === "admin") {
-          return jsonResponse(
-            {
-              success: false,
-              error: "Only an admin can grant or modify an admin account",
-            },
-            403,
-          );
+        // Not knowing the target's role must not let the change through.
+        if (targetError) throw targetError;
+        if (cashRoles.has(role) || cashRoles.has(targetProfile?.role ?? "")) {
+          return jsonResponse({ success: false, error: CASH_ACCOUNT_MESSAGE }, 403);
         }
         // A ketua has no cash access; picking their own role would give it to
         // them. Sending the current role back (a password change) is fine.
@@ -345,18 +340,16 @@ serve(async (req) => {
         );
       }
 
-      // A ketua may not delete an admin account.
+      // A ketua may not delete an account with cash access.
       if (callerRole !== "admin") {
-        const { data: targetProfile } = await admin
+        const { data: targetProfile, error: targetError } = await admin
           .from("profiles")
           .select("role")
           .eq("id", body.user_id)
           .maybeSingle();
-        if ((targetProfile?.role ?? "") === "admin") {
-          return jsonResponse(
-            { success: false, error: "Only an admin can delete an admin account" },
-            403,
-          );
+        if (targetError) throw targetError;
+        if (cashRoles.has(targetProfile?.role ?? "")) {
+          return jsonResponse({ success: false, error: CASH_ACCOUNT_MESSAGE }, 403);
         }
       }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:masjid_app/core/router/app_router.dart';
+import 'package:masjid_app/domain/entities/transaction.dart' show SyncStatus;
 import 'package:masjid_app/presentation/blocs/auth/auth_bloc.dart';
 import 'package:masjid_app/presentation/widgets/app_components.dart';
 
@@ -228,11 +229,48 @@ void main() {
     await close(t);
   });
 
-  testWidgets('only an admin can touch an admin account', (t) async {
+  Finder chip(String role) => find.widgetWithText(AppChoiceChip, role);
+
+  testWidgets('a ketua cannot touch accounts with cash access', (t) async {
+    await launch(t, _desktop, role: UserRole.ketua);
+    // As pulled from the server (the harness row is otherwise still unsent).
+    harness.users.rows = [
+      for (final u in harness.users.rows) u.copyWith(syncStatus: 0),
+    ];
+    await harness.open(t, '/settings/users');
+    final withCash = harness.users.rows.where(
+      (u) => u.role == 'admin' || u.role == 'bendahara',
+    );
+    expect(withCash.map((u) => u.role).toSet(), {'admin', 'bendahara'});
+    for (final user in withCash) {
+      expect(find.byTooltip('Ubah ${user.fullName}'), findsNothing);
+    }
+
+    // Nor hand out either role.
+    await tap(t, find.byTooltip('Ubah Hasan Basri'));
+    expect(chip('Sekretaris'), findsOneWidget);
+    expect(chip('Bendahara'), findsNothing);
+    expect(chip('Admin'), findsNothing);
+    await close(t);
+  });
+
+  testWidgets('a ketua can still remove an account that was never sent', (
+    t,
+  ) async {
     await launch(t, _desktop, role: UserRole.ketua);
     await harness.open(t, '/settings/users');
-    expect(find.byTooltip('Ubah Hasan Basri'), findsOneWidget);
-    expect(find.byTooltip('Ubah Fajar Nugraha'), findsNothing);
+    final unsent = harness.users.rows.firstWhere((u) => u.role == 'bendahara');
+    expect(unsent.syncStatus, SyncStatus.pendingCreate.index);
+    expect(find.byTooltip('Ubah ${unsent.fullName}'), findsOneWidget);
+    await close(t);
+  });
+
+  testWidgets('an admin manages accounts with cash access', (t) async {
+    await launch(t, _desktop, role: UserRole.admin);
+    await harness.open(t, '/settings/users');
+    await tap(t, find.byTooltip('Ubah Hasan Basri'));
+    expect(chip('Bendahara'), findsOneWidget);
+    expect(chip('Admin'), findsOneWidget);
     await close(t);
   });
 }

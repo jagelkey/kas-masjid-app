@@ -53,12 +53,17 @@ class _UserListPageState extends State<UserListPage> {
     return actorId != null && user.remoteId == actorId;
   }
 
-  /// Only an admin may grant, edit or remove an admin account; the
-  /// admin-users Edge Function rejects these for a ketua anyway, so offering
-  /// them only produced confusing server errors (or offline edits that could
-  /// never sync).
+  static const _refusal =
+      'Hanya admin yang bisa mengelola akun admin dan bendahara';
+
+  /// Only an admin may grant, edit or remove a role with cash access; the
+  /// server rejects these for a ketua, so offering them only produced errors
+  /// (or offline edits that could never sync). A row the server has not seen
+  /// yet stays manageable, so it can be removed or given another role.
   bool _canManage(UserEntity user, {bool? actorIsAdmin}) =>
-      user.role != 'admin' || (actorIsAdmin ?? _actorIsAdmin);
+      !cashRoles.contains(user.role) ||
+      user.syncStatus == domain_status.SyncStatus.pendingCreate.index ||
+      (actorIsAdmin ?? _actorIsAdmin);
 
   AdminUserService _adminUserService() {
     try {
@@ -242,7 +247,7 @@ class _UserListPageState extends State<UserListPage> {
           AppCell(roleAccess(user.role)),
           if (edit == null)
             const Tooltip(
-              message: 'Hanya admin yang bisa mengubah akun admin',
+              message: _refusal,
               child: Padding(
                 padding: EdgeInsets.all(12),
                 child: Icon(
@@ -277,7 +282,7 @@ class _UserListPageState extends State<UserListPage> {
         user: user,
         isSelf: isSelf,
         // Keep the current value selectable even if the actor may not grant it.
-        includeAdmin: _actorIsAdmin || user?.role == 'admin',
+        actorIsAdmin: _actorIsAdmin,
       ),
       footer: (overlay) => AppOverlayActions(
         secondary: user != null && !isSelf
@@ -354,13 +359,11 @@ class _UserListPageState extends State<UserListPage> {
         return;
       }
 
-      if (role == 'admin' && !_actorIsAdmin) {
+      if (cashRoles.contains(role) && !_actorIsAdmin) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Hanya admin yang dapat membuat akun admin'),
-            ),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text(_refusal)));
         }
         return;
       }
@@ -492,11 +495,9 @@ class _UserListPageState extends State<UserListPage> {
     }
 
     if (!_canManage(user)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Hanya admin yang dapat menghapus akun admin'),
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text(_refusal)));
       return;
     }
 
@@ -539,13 +540,11 @@ class _UserListPageState extends State<UserListPage> {
     String password,
   ) async {
     try {
-      if (!_canManage(user) || (role == 'admin' && !_actorIsAdmin)) {
+      if (!_canManage(user) || (cashRoles.contains(role) && !_actorIsAdmin)) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Hanya admin yang dapat mengelola akun admin'),
-            ),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text(_refusal)));
         }
         return;
       }
@@ -756,12 +755,12 @@ class _UserForm extends StatefulWidget {
     super.key,
     required this.user,
     required this.isSelf,
-    required this.includeAdmin,
+    required this.actorIsAdmin,
   });
 
   final UserEntity? user;
   final bool isSelf;
-  final bool includeAdmin;
+  final bool actorIsAdmin;
 
   @override
   State<_UserForm> createState() => _UserFormState();
@@ -774,6 +773,12 @@ class _UserFormState extends State<_UserForm> {
   late final _email = TextEditingController(text: widget.user?.email);
   final _password = TextEditingController();
   late String _role = widget.user?.role ?? 'viewer';
+
+  /// A role the account already has stays selectable, so it shows.
+  bool _offers(String role) =>
+      widget.actorIsAdmin ||
+      !cashRoles.contains(role) ||
+      widget.user?.role == role;
 
   @override
   void dispose() {
@@ -898,9 +903,9 @@ class _UserFormState extends State<_UserForm> {
                 'sekretaris',
                 'ketua',
                 'viewer',
-                if (widget.includeAdmin) 'admin',
+                'admin',
               ])
-                AppOption(role, roleLabel(role)),
+                if (_offers(role)) AppOption(role, roleLabel(role)),
             ],
             value: _role,
             onChanged: widget.isSelf
